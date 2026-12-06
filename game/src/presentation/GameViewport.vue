@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue';
-import {Check, RotateCcw, Sparkles, Sun, X} from 'lucide-vue-next';
+import {Check, Flame, RotateCcw, Sparkles, Sun, X} from 'lucide-vue-next';
 import {animate, type JSAnimation} from 'animejs';
-import type {HexKey} from '@/domain/hex/hexCoordinates';
+import {hexDistance, parseHexKey, type HexKey} from '@/domain/hex/hexCoordinates';
 import type {FactionId} from '@/domain/game/types';
 import {FACTION_PALETTES} from '@/domain/game/rules';
 import {useGameStore} from '@/application/stores/useGameStore';
@@ -22,7 +22,7 @@ let turnEdgeGlowAnim: JSAnimation | null = null;
 let lastHandledTurnFocusKey = '';
 
 interface MarkerTooltipEntry {
-  kind: 'regenerator' | 'flare';
+  kind: 'regenerator' | 'flare' | 'fire';
   label: string;
   faction: FactionId;
   ownerName: string;
@@ -84,6 +84,24 @@ const hoveredMarkerTooltip = computed<{
     });
   }
 
+  const hoverCoord = parseHexKey(key);
+  for (const zone of store.gameState.fireZones ?? []) {
+    if (zone.turnsRemaining <= 0) continue;
+    const zCoord = parseHexKey(zone.centerKey);
+    if (hexDistance(hoverCoord, zCoord) > zone.radius) continue;
+    const ownerName =
+      store.gameState.factions[zone.faction]?.name ??
+      FACTION_PALETTES[zone.faction]?.name ??
+      'Держава';
+    entries.push({
+      kind: 'fire',
+      label: 'Пожар (−1/ход)',
+      faction: zone.faction,
+      ownerName,
+      turnsRemaining: zone.turnsRemaining,
+    });
+  }
+
   if (entries.length === 0) return null;
   const pos = sceneInstance.projectHexToScreen(key, 2.0);
   if (!pos) return null;
@@ -103,6 +121,8 @@ function pushHighlights(): void {
     selectedUnitKey: store.selectedUnitKey,
     reachableKeys: store.reachableHexMap.keys(),
     catapultTargetKeys: store.catapultTargetSet,
+    pendingCatapultTargetKey: store.pendingCatapultTargetKey,
+    pendingCatapultBlastKeys: store.pendingCatapultBlastSet,
     buildableKeys: store.buildableHexSet,
     tradingPostPreviewKeys: store.hoveredTradingPostPreviewSet,
     demolishKeys: store.demolishHexSet,
@@ -232,8 +252,10 @@ watch(
   () => [
     store.selectedProvinceId,
     store.selectedUnitKey,
+    store.selectedCatapultAmmo,
+    store.pendingCatapultShot,
     store.activeTool,
-    store.hoveredHexKey,
+    store.hoveredTradingPostPreviewSet,
     store.landPicker,
   ],
   () => {
@@ -252,7 +274,12 @@ watch(
   () => store.areaPulseSignal,
   (sig) => {
     if (!sig || !sceneInstance) return;
-    sceneInstance.showAreaPulse(sig.centerKey, sig.radius, sig.kind);
+    sceneInstance.showAreaPulse(
+      sig.centerKey,
+      sig.radius,
+      sig.kind,
+      sig.minRadius,
+    );
   },
 );
 
@@ -428,6 +455,10 @@ onBeforeUnmount(() => {
             v-if="entry.kind === 'regenerator'"
             class="size-3.5 shrink-0 text-emerald-400"
           />
+          <Flame
+            v-else-if="entry.kind === 'fire'"
+            class="size-3.5 shrink-0 text-orange-400"
+          />
           <Sun v-else class="size-3.5 shrink-0 text-violet-400" />
 
           <div class="flex flex-col gap-0.5">
@@ -439,7 +470,9 @@ onBeforeUnmount(() => {
                 :class="
                   entry.kind === 'regenerator'
                     ? 'text-emerald-400'
-                    : 'text-violet-300'
+                    : entry.kind === 'fire'
+                      ? 'text-orange-400'
+                      : 'text-violet-300'
                 "
               >
                 {{ formatTurnsLabel(entry.turnsRemaining) }}

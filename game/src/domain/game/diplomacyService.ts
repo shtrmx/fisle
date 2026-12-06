@@ -1045,8 +1045,9 @@ export function cancelDiplomaticSubsidy(
 }
 
 /**
- * Voluntarily surrenders a living faction: neutralizes all its territory,
- * clears units/buildings/regenerators/treaties, marks the faction eliminated,
+ * Voluntarily surrenders a living faction: leaves its territory painted in its
+ * faction color (freely capturable by everyone with 0 protection), clears
+ * units/buildings/regenerators/treaties, marks the faction eliminated,
  * checks win conditions, and advances the turn if it was the surrendering faction's turn.
  */
 export function surrenderFaction(
@@ -1062,7 +1063,6 @@ export function surrenderFaction(
 
   for (const cell of Object.values(state.cells)) {
     if (cell.faction !== faction) continue;
-    cell.faction = FactionId.NEUTRAL;
     cell.provinceId = null;
     cell.unitMoved = false;
     if (isUnit(cell.entity) || isBuilding(cell.entity)) {
@@ -1072,6 +1072,9 @@ export function surrenderFaction(
 
   if (state.regenerators && state.regenerators.length > 0) {
     state.regenerators = state.regenerators.filter((r) => r.faction !== faction);
+  }
+  if (state.fireZones && state.fireZones.length > 0) {
+    state.fireZones = state.fireZones.filter((z) => z.faction !== faction);
   }
   if (state.tradingPosts && state.tradingPosts.length > 0) {
     state.tradingPosts = state.tradingPosts.filter((p) => p.faction !== faction);

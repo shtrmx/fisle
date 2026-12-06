@@ -26,6 +26,7 @@ export enum EntityType {
   BARON = 'BARON',
   KNIGHT = 'KNIGHT',
   CATAPULT = 'CATAPULT',
+  HEAVY_CATAPULT = 'HEAVY_CATAPULT',
 }
 
 export enum AiDifficulty {
@@ -106,15 +107,23 @@ export enum GameEventType {
   BUILDING_BUILT = 'BUILDING_BUILT',
   BUILDING_DEMOLISHED = 'BUILDING_DEMOLISHED',
   CATAPULT_FIRED = 'CATAPULT_FIRED',
+  FIRE_ZONE_DAMAGE = 'FIRE_ZONE_DAMAGE',
   FLARE_LAUNCHED = 'FLARE_LAUNCHED',
   REGENERATOR_PLACED = 'REGENERATOR_PLACED',
   HEX_CAPTURED = 'HEX_CAPTURED',
   TREE_CHOPPED = 'TREE_CHOPPED',
   TREE_GROWN = 'TREE_GROWN',
   PROVINCE_BANKRUPT = 'PROVINCE_BANKRUPT',
+  PROVINCE_MONEY_TRANSFERRED = 'PROVINCE_MONEY_TRANSFERRED',
   DIPLOMACY_UPDATED = 'DIPLOMACY_UPDATED',
   TURN_CHANGED = 'TURN_CHANGED',
   GAME_WON = 'GAME_WON',
+}
+
+export enum CatapultAmmoType {
+  STONE = 'STONE',
+  ARROWS = 'ARROWS',
+  FIRE = 'FIRE',
 }
 
 export type VictoryReason = 'DOMINATION' | 'DIPLOMACY';
@@ -125,6 +134,7 @@ export type PurchasableEntity =
   | EntityType.BARON
   | EntityType.KNIGHT
   | EntityType.CATAPULT
+  | EntityType.HEAVY_CATAPULT
   | EntityType.FARM
   | EntityType.TRADING_POST
   | EntityType.TOWER
@@ -275,6 +285,14 @@ export interface ActiveRegenerator {
   turnsRemaining: number;
 }
 
+export interface ActiveFireZone {
+  id: number;
+  faction: FactionId;
+  centerKey: HexKey;
+  radius: number;
+  turnsRemaining: number;
+}
+
 export interface TradingPostCluster {
   id: number;
   faction: FactionId;
@@ -314,6 +332,7 @@ export interface GameEvent {
   fromKey?: HexKey;
   toKey?: HexKey;
   entity?: EntityType;
+  ammoType?: CatapultAmmoType;
   amount?: number;
   path?: HexKey[];
   note?: string;
@@ -333,6 +352,8 @@ export interface GameState {
   nextFlareId: number;
   regenerators: ActiveRegenerator[];
   nextRegeneratorId: number;
+  fireZones?: ActiveFireZone[];
+  nextFireZoneId?: number;
   tradingPosts?: TradingPostCluster[];
   nextTradingPostId?: number;
   winner: FactionId | null;

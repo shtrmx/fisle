@@ -9,8 +9,37 @@ import type {
 
 const SESSION_STORAGE_KEY = 'antiyoy_online_session_v1';
 const CLIENT_ID_STORAGE_KEY = 'fisle_client_id_v1';
+const JOINED_ROOMS_STORAGE_KEY = 'fisle_joined_rooms_v1';
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ROOM_CODE_RE = /^[A-Z0-9]{4,10}$/;
+
+export function parseRoomCodeFromHash(rawHash?: string): string | null {
+  const hash =
+    rawHash ?? (typeof window !== 'undefined' ? window.location.hash : '');
+  const cleaned = hash.replace(/^#\/?/, '').trim().toUpperCase();
+  if (!cleaned) return null;
+  return ROOM_CODE_RE.test(cleaned) ? cleaned : null;
+}
+
+export function buildRoomInviteUrl(code: string): string {
+  const clean = code.trim().toUpperCase();
+  if (typeof window === 'undefined') return `/#${clean}`;
+  const origin = window.location.origin;
+  const pathname = window.location.pathname || '/';
+  return `${origin}${pathname}#${clean}`;
+}
+
+export function clearRoomHashFromUrl(): void {
+  if (typeof window === 'undefined') return;
+  if (!parseRoomCodeFromHash(window.location.hash)) return;
+  try {
+    const nextUrl = `${window.location.pathname}${window.location.search}`;
+    window.history.replaceState(null, '', nextUrl);
+  } catch {
+    // Ignore history API restrictions in sandboxed frames
+  }
+}
 
 function generateUuidV4(): string {
   if (
@@ -146,6 +175,39 @@ class MultiplayerWsClient {
       window.localStorage.removeItem(SESSION_STORAGE_KEY);
     } catch {
       // Ignore
+    }
+  }
+
+  public getRememberedJoinedRooms(): string[] {
+    try {
+      const raw = window.localStorage.getItem(JOINED_ROOMS_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .filter((item): item is string => typeof item === 'string')
+        .map((c) => c.trim().toUpperCase())
+        .filter((c) => ROOM_CODE_RE.test(c))
+        .slice(0, 30);
+    } catch {
+      return [];
+    }
+  }
+
+  public rememberJoinedRoom(code: string): void {
+    const clean = code.trim().toUpperCase();
+    if (!ROOM_CODE_RE.test(clean)) return;
+    try {
+      const existing = this.getRememberedJoinedRooms().filter(
+        (c) => c !== clean,
+      );
+      const next = [clean, ...existing].slice(0, 30);
+      window.localStorage.setItem(
+        JOINED_ROOMS_STORAGE_KEY,
+        JSON.stringify(next),
+      );
+    } catch {
+      // Ignore storage quota errors
     }
   }
 
@@ -350,7 +412,12 @@ class MultiplayerWsClient {
   }
 
   public async fetchRoomHistory(): Promise<RoomHistoryResponse> {
-    const res = await fetch('/api/rooms/history', {
+    const remembered = this.getRememberedJoinedRooms();
+    const query =
+      remembered.length > 0
+        ? `?codes=${encodeURIComponent(remembered.join(','))}`
+        : '';
+    const res = await fetch(`/api/rooms/history${query}`, {
       method: 'GET',
       credentials: 'same-origin',
       headers: this.getClientHeaders(),

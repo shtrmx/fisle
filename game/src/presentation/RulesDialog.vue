@@ -13,6 +13,7 @@ const UNIT_ROWS = [
   EntityType.BARON,
   EntityType.KNIGHT,
   EntityType.CATAPULT,
+  EntityType.HEAVY_CATAPULT,
 ];
 </script>
 
@@ -36,11 +37,14 @@ const UNIT_ROWS = [
           </p>
         </div>
         <div class="rounded-lg border border-border bg-secondary/40 p-3 space-y-1">
-          <div class="font-semibold text-foreground">Катапульты (дистанция 2–3)</div>
+          <div class="font-semibold text-foreground">Осада: Катапульта и Требушет</div>
           <p>
-            Обстреливают видимые вражеские гексы на дистанции 2–3 (не бьют по
-            соседним клеткам): сносят башни, фермы и посады, ослабляют цитадели
-            и понижают ранг воинов врага.
+            Каждый залп стоит золота: Камень (6 з., до 16 г., сильный удар),
+            Стрелы (14 з., до 10 г., область R=2) и Огонь для требушета (34 з.,
+            до 8 г., область R=3, по 1 урона 3 хода). Стрелять можно по любым
+            видимым гексам для расчистки деревьев; свои юниты и постройки, а
+            также дружественные и нейтральные державы не получают урон. В зоне
+            Регенератора урон растёт на +1.
           </p>
         </div>
         <div class="rounded-lg border border-border bg-secondary/40 p-3 space-y-1">

@@ -7,6 +7,7 @@ import {
   type HexKey,
 } from '@/domain/hex/hexCoordinates';
 import {
+  CatapultAmmoType,
   DiplomaticRelation,
   EntityType,
   FactionId,
@@ -98,7 +99,13 @@ export const PLAYABLE_FACTIONS: readonly FactionId[] = [
 export const MAX_UNIT_MOVE_STEPS = 4;
 export const CATAPULT_MOVE_STEPS = 2;
 export const CATAPULT_MIN_RANGE = 2;
-export const CATAPULT_RANGE = 3;
+export const CATAPULT_RANGE = 5;
+export const CATAPULT_TOWN_GOLD_LOSS = 12;
+export const HEAVY_CATAPULT_MOVE_STEPS = 0;
+export const HEAVY_CATAPULT_MIN_RANGE = 4; // 3-hex blind zone (distances 1..3)
+export const HEAVY_CATAPULT_RANGE = 16;
+export const HEAVY_CATAPULT_TOWN_GOLD_LOSS = 20;
+export const CATAPULT_REGENERATOR_DAMAGE_BONUS = 1;
 export const TREE_CHOP_BONUS = 3;
 export const FARM_INCOME = 4;
 export const TRADING_POST_BASE_INCOME = 10;
@@ -361,13 +368,27 @@ export const ENTITY_META: Record<EntityType, EntityMeta> = {
     shortLabel: 'Катапульта',
     strength: 1,
     defense: 1,
-    cost: 24,
-    costStep: 5,
-    upkeep: 8,
+    cost: 18,
+    costStep: 4,
+    upkeep: 6,
     income: 1,
     visionRadius: 3,
     description:
-      'Осадная машина дальнего боя (дистанция 2–3 гекса, не стреляет вплотную). Разрушает вражеские башни, фермы и торговые посады, ослабляет цитадели и понижает ранг вражеских отрядов.',
+      'Полевая осадная машина (дальность 2–5 гексов, урон 1). Сносит башни, фермы и посады, повреждает цитадели и понижает ранг пехоты. В зоне Регенератора получает +1 к урону (итого 2). Можно улучшить до Осадного требушета.',
+  },
+  [EntityType.HEAVY_CATAPULT]: {
+    type: EntityType.HEAVY_CATAPULT,
+    label: 'Осадный требушет',
+    shortLabel: 'Требушет',
+    strength: 2,
+    defense: 2,
+    cost: 32,
+    costStep: 8,
+    upkeep: 22,
+    income: 1,
+    visionRadius: 4,
+    description:
+      'Стационарное дальнобойное улучшение: строится только поверх стоящей Катапульты и не может передвигаться. Бьёт на 4–16 гексов (слепая зона 3 гекса) с базовым уроном 2 (сразу разрушает цитадель и сбивает 2 ранга пехоты). В зоне Регенератора получает +1 к урону (итого 3).',
   },
 };
 
@@ -381,7 +402,196 @@ export function isInfantryUnit(entity: EntityType): boolean {
 }
 
 export function isCatapult(entity: EntityType): boolean {
-  return entity === EntityType.CATAPULT;
+  return (
+    entity === EntityType.CATAPULT || entity === EntityType.HEAVY_CATAPULT
+  );
+}
+
+export function getCatapultRange(entity: EntityType): {
+  readonly min: number;
+  readonly max: number;
+} {
+  if (entity === EntityType.HEAVY_CATAPULT) {
+    return {min: HEAVY_CATAPULT_MIN_RANGE, max: HEAVY_CATAPULT_RANGE};
+  }
+  return {min: CATAPULT_MIN_RANGE, max: CATAPULT_RANGE};
+}
+
+export function getCatapultMoveSteps(entity: EntityType): number {
+  if (entity === EntityType.HEAVY_CATAPULT) {
+    return HEAVY_CATAPULT_MOVE_STEPS;
+  }
+  return CATAPULT_MOVE_STEPS;
+}
+
+export function getCatapultBaseDamage(entity: EntityType): number {
+  if (entity === EntityType.HEAVY_CATAPULT) {
+    return 2;
+  }
+  return entity === EntityType.CATAPULT ? 1 : 0;
+}
+
+export interface CatapultAmmoMeta {
+  readonly type: CatapultAmmoType;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly cost: number;
+  readonly maxRange: number;
+  readonly blastRadius: number;
+  readonly durationTurns: number;
+  readonly trebuchetOnly: boolean;
+  readonly description: string;
+}
+
+export const CATAPULT_AMMO_META: Record<CatapultAmmoType, CatapultAmmoMeta> = {
+  [CatapultAmmoType.STONE]: {
+    type: CatapultAmmoType.STONE,
+    label: 'Камень',
+    shortLabel: 'Камень',
+    cost: 6,
+    maxRange: 16,
+    blastRadius: 0,
+    durationTurns: 0,
+    trebuchetOnly: false,
+    description:
+      'Тяжёлый каменный снаряд: максимальная дальность (до 16 гексов у требушета) и полный урон по одной цели, включая цитадели и столицы.',
+  },
+  [CatapultAmmoType.ARROWS]: {
+    type: CatapultAmmoType.ARROWS,
+    label: 'Стрелы',
+    shortLabel: 'Стрелы',
+    cost: 14,
+    maxRange: 10,
+    blastRadius: 2,
+    durationTurns: 0,
+    trebuchetOnly: false,
+    description:
+      'Залп стрел по области радиусом 2 гекса (дальность до 10). Урон чуть ниже камня и не пробивает крепкие цитадели — отлично бьёт по пехоте и фермам.',
+  },
+  [CatapultAmmoType.FIRE]: {
+    type: CatapultAmmoType.FIRE,
+    label: 'Огонь',
+    shortLabel: 'Огонь',
+    cost: 34,
+    maxRange: 8,
+    blastRadius: 3,
+    durationTurns: 3,
+    trebuchetOnly: true,
+    description:
+      'Зажигательный снаряд (только требушет, дальность до 8): поджигает область радиусом 3 гекса и наносит по 1 ед. урона каждый ход на протяжении 3 ходов.',
+  },
+};
+
+export const FIRE_ZONE_TICK_DAMAGE = 1;
+export const FIRE_ZONE_TOWN_GOLD_LOSS = 8;
+
+export function getAvailableCatapultAmmo(
+  entity: EntityType,
+): CatapultAmmoType[] {
+  if (entity === EntityType.HEAVY_CATAPULT) {
+    return [
+      CatapultAmmoType.STONE,
+      CatapultAmmoType.ARROWS,
+      CatapultAmmoType.FIRE,
+    ];
+  }
+  if (entity === EntityType.CATAPULT) {
+    return [CatapultAmmoType.STONE, CatapultAmmoType.ARROWS];
+  }
+  return [];
+}
+
+export function isAmmoAllowedForEntity(
+  entity: EntityType,
+  ammo: CatapultAmmoType,
+): boolean {
+  if (!isCatapult(entity)) return false;
+  if (CATAPULT_AMMO_META[ammo].trebuchetOnly) {
+    return entity === EntityType.HEAVY_CATAPULT;
+  }
+  return true;
+}
+
+export function getCatapultAmmoCost(ammo: CatapultAmmoType): number {
+  return CATAPULT_AMMO_META[ammo].cost;
+}
+
+export function getCatapultAmmoBlastRadius(ammo: CatapultAmmoType): number {
+  return CATAPULT_AMMO_META[ammo].blastRadius;
+}
+
+export function getCatapultAmmoRange(
+  entity: EntityType,
+  ammo: CatapultAmmoType,
+): {readonly min: number; readonly max: number} {
+  const base = getCatapultRange(entity);
+  const ammoMax = CATAPULT_AMMO_META[ammo].maxRange;
+  return {min: base.min, max: Math.min(base.max, ammoMax)};
+}
+
+export function getEffectiveCatapultDamage(
+  state: GameState,
+  faction: FactionId,
+  entity: EntityType,
+  hexKeyForCheck: HexKey,
+): number {
+  const base = getCatapultBaseDamage(entity);
+  if (base <= 0) return 0;
+  return isHexInRegeneratorRadius(state, faction, hexKeyForCheck)
+    ? base + CATAPULT_REGENERATOR_DAMAGE_BONUS
+    : base;
+}
+
+export function getEffectiveCatapultAmmoDamage(
+  state: GameState,
+  faction: FactionId,
+  entity: EntityType,
+  hexKeyForCheck: HexKey,
+  ammo: CatapultAmmoType,
+): number {
+  if (ammo === CatapultAmmoType.FIRE) {
+    return FIRE_ZONE_TICK_DAMAGE;
+  }
+  const stoneDmg = getEffectiveCatapultDamage(
+    state,
+    faction,
+    entity,
+    hexKeyForCheck,
+  );
+  if (ammo === CatapultAmmoType.STONE) {
+    return stoneDmg;
+  }
+  // ARROWS: slightly weaker per target than Stone, but strikes a 2-hex radius area
+  if (entity === EntityType.HEAVY_CATAPULT) {
+    return Math.max(1, stoneDmg - 1);
+  }
+  return 1;
+}
+
+export function getCatapultTownGoldLoss(
+  state: GameState,
+  faction: FactionId,
+  entity: EntityType,
+  hexKeyForCheck: HexKey,
+  ammo: CatapultAmmoType = CatapultAmmoType.STONE,
+): number {
+  if (ammo === CatapultAmmoType.FIRE) {
+    return FIRE_ZONE_TOWN_GOLD_LOSS;
+  }
+  const baseLoss =
+    entity === EntityType.HEAVY_CATAPULT
+      ? HEAVY_CATAPULT_TOWN_GOLD_LOSS
+      : CATAPULT_TOWN_GOLD_LOSS;
+  let total = baseLoss;
+  if (isHexInRegeneratorRadius(state, faction, hexKeyForCheck)) {
+    const baseDmg = Math.max(1, getCatapultBaseDamage(entity));
+    const boostedDmg = baseDmg + CATAPULT_REGENERATOR_DAMAGE_BONUS;
+    total = Math.round((baseLoss * boostedDmg) / baseDmg);
+  }
+  if (ammo === CatapultAmmoType.ARROWS) {
+    return Math.max(4, Math.round(total * 0.5));
+  }
+  return total;
 }
 
 export function isUnit(entity: EntityType): boolean {
@@ -660,6 +870,7 @@ export type CoverageAreaKind =
 
 export interface HexCoverageArea {
   readonly centerKey: HexKey;
+  readonly minRadius?: number;
   readonly radius: number;
   readonly kind: CoverageAreaKind;
 }
@@ -730,7 +941,19 @@ export function getHexCoverageArea(
     case EntityType.STRONG_TOWER:
       return {centerKey: key, radius: 1, kind: 'defense'};
     case EntityType.CATAPULT:
-      return {centerKey: key, radius: CATAPULT_RANGE, kind: 'catapult'};
+      return {
+        centerKey: key,
+        minRadius: CATAPULT_MIN_RANGE,
+        radius: CATAPULT_RANGE,
+        kind: 'catapult',
+      };
+    case EntityType.HEAVY_CATAPULT:
+      return {
+        centerKey: key,
+        minRadius: HEAVY_CATAPULT_MIN_RANGE,
+        radius: HEAVY_CATAPULT_RANGE,
+        kind: 'catapult',
+      };
     case EntityType.BEACON:
       return {
         centerKey: key,
@@ -772,7 +995,11 @@ export function getMergedUnitType(
 
 export function getHexProtection(state: GameState, targetKey: HexKey): number {
   const cell = state.cells[targetKey];
-  if (!cell || cell.faction === FactionId.NEUTRAL) {
+  if (
+    !cell ||
+    cell.faction === FactionId.NEUTRAL ||
+    state.factions[cell.faction]?.isEliminated
+  ) {
     return 0;
   }
   let maxDefense = getEntityDefense(cell.entity);
@@ -830,8 +1057,25 @@ export function canAttackFaction(
 ): boolean {
   if (attacker === defender) return false;
   if (defender === FactionId.NEUTRAL) return true;
+  if (state.factions[defender]?.isEliminated) return true;
   if (!state.config.diplomacyEnabled) return true;
   return getRelation(state, attacker, defender) === DiplomaticRelation.WAR;
+}
+
+/**
+ * Returns true if `cell` belongs to a living country that the attacker
+ * cannot attack (a FRIEND or diplomatic NEUTRAL country).
+ * Unclaimed wild tiles (`FactionId.NEUTRAL`) and eliminated lands are not protected.
+ */
+export function isProtectedCountryCell(
+  state: GameState,
+  attackerFaction: FactionId,
+  cell: HexCell,
+): boolean {
+  if (cell.faction === attackerFaction) return false;
+  if (cell.faction === FactionId.NEUTRAL) return false;
+  if (state.factions[cell.faction]?.isEliminated) return false;
+  return !canAttackFaction(state, attackerFaction, cell.faction);
 }
 
 export function getFairLandPrice(cell: HexCell): number {
@@ -875,6 +1119,7 @@ export function computeVisibleHexes(
     const sharesVision =
       cell.faction === viewerFaction ||
       (cell.faction !== FactionId.NEUTRAL &&
+        !state.factions[cell.faction]?.isEliminated &&
         state.config.diplomacyEnabled &&
         getRelation(state, viewerFaction, cell.faction) ===
           DiplomaticRelation.FRIEND);
@@ -1141,6 +1386,7 @@ export function computeProvinceEconomyBreakdown(
     EntityType.BARON,
     EntityType.KNIGHT,
     EntityType.CATAPULT,
+    EntityType.HEAVY_CATAPULT,
     EntityType.TOWER,
     EntityType.STRONG_TOWER,
     EntityType.BEACON,

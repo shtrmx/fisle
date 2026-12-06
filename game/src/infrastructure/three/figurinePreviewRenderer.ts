@@ -14,7 +14,14 @@ import {
   type FigurineHandle,
 } from '@/infrastructure/three/figurineFactory';
 
-export type PreviewToolId = Exclude<ActiveToolType, null>;
+export type AmmoPreviewId = 'AMMO_STONE' | 'AMMO_ARROWS' | 'AMMO_FIRE';
+export type PreviewToolId = Exclude<ActiveToolType, null> | AmmoPreviewId;
+
+export function isAmmoPreviewId(tool: PreviewToolId): tool is AmmoPreviewId {
+  return (
+    tool === 'AMMO_STONE' || tool === 'AMMO_ARROWS' || tool === 'AMMO_FIRE'
+  );
+}
 
 interface PreviewSlot {
   id: string;
@@ -60,6 +67,11 @@ class FigurinePreviewRenderer {
   private factory: FigurineFactory | null = null;
   private readonly extraGeos: THREE.BufferGeometry[] = [];
   private readonly extraMats: THREE.Material[] = [];
+  private ammoStoneMat: THREE.MeshStandardMaterial | null = null;
+  private ammoFireCoreMat: THREE.MeshStandardMaterial | null = null;
+  private ammoFireOuterMat: THREE.MeshStandardMaterial | null = null;
+  private ammoFireTipMat: THREE.MeshStandardMaterial | null = null;
+  private demolishAccentMat: THREE.MeshStandardMaterial | null = null;
 
   private readonly slots = new Map<string, PreviewSlot>();
   private isSoftwareGl = false;
@@ -161,10 +173,264 @@ class FigurinePreviewRenderer {
   }
 
   private createExtraToolModel(
-    tool: 'FLARE' | 'REGENERATOR' | 'DEMOLISH',
+    tool: 'FLARE' | 'REGENERATOR' | 'DEMOLISH' | AmmoPreviewId,
   ): {group: THREE.Group; spinObj?: THREE.Object3D} {
     const mats = this.materials!;
     const group = new THREE.Group();
+
+    if (tool === 'AMMO_STONE') {
+      // Iron-bound heavy siege boulder resting on stone chips
+      if (!this.ammoStoneMat) {
+        this.ammoStoneMat = this.trackMat(
+          new THREE.MeshStandardMaterial({
+            color: '#a8a29e',
+            roughness: 0.9,
+            metalness: 0.05,
+            flatShading: true,
+          }),
+        );
+      }
+
+      const boulder = new THREE.Mesh(
+        this.trackGeo(new THREE.DodecahedronGeometry(0.42, 0)),
+        this.ammoStoneMat,
+      );
+      boulder.position.y = 0.44;
+      boulder.rotation.set(0.32, 0.48, 0.16);
+      group.add(boulder);
+
+      // Two crossed wrought-iron siege bands wrapping the stone
+      const bandGeo = this.trackGeo(new THREE.TorusGeometry(0.425, 0.032, 8, 24));
+      const bandA = new THREE.Mesh(bandGeo, mats.steelDark);
+      bandA.position.y = 0.44;
+      bandA.rotation.x = Math.PI / 2 - 0.14;
+      group.add(bandA);
+
+      const bandB = new THREE.Mesh(bandGeo, mats.steelDark);
+      bandB.position.y = 0.44;
+      bandB.rotation.y = Math.PI / 4;
+      group.add(bandB);
+
+      // Brass rivets on the strap junctions
+      const rivetGeo = this.trackGeo(new THREE.SphereGeometry(0.048, 8, 6));
+      const rivetPositions: Array<[number, number, number]> = [
+        [0.31, 0.44, 0.31],
+        [-0.31, 0.44, -0.31],
+        [0, 0.86, 0],
+      ];
+      for (const [rx, ry, rz] of rivetPositions) {
+        const rivet = new THREE.Mesh(rivetGeo, mats.brassBurnished);
+        rivet.position.set(rx, ry, rz);
+        group.add(rivet);
+      }
+
+      // Grounding stone chips at base
+      const chipA = new THREE.Mesh(
+        this.trackGeo(new THREE.DodecahedronGeometry(0.11, 0)),
+        mats.stoneDark,
+      );
+      chipA.position.set(-0.34, 0.09, 0.24);
+      group.add(chipA);
+
+      const chipB = new THREE.Mesh(
+        this.trackGeo(new THREE.DodecahedronGeometry(0.085, 0)),
+        mats.stoneLight,
+      );
+      chipB.position.set(0.32, 0.07, -0.22);
+      group.add(chipB);
+
+      return {group};
+    }
+
+    if (tool === 'AMMO_ARROWS') {
+      // Dynamic fanned war-arrow volley sheaf bound by a brass-trimmed collar
+      const shaftGeo = this.trackGeo(
+        new THREE.CylinderGeometry(0.024, 0.028, 0.94, 7),
+      );
+      const headGeo = this.trackGeo(new THREE.ConeGeometry(0.062, 0.19, 4));
+      const featherGeo = this.trackGeo(new THREE.BoxGeometry(0.12, 0.2, 0.014));
+
+      const arrowSpecs: Array<{
+        x: number;
+        z: number;
+        rotX: number;
+        rotZ: number;
+        yOff: number;
+      }> = [
+        {x: 0, z: 0, rotX: 0, rotZ: 0, yOff: 0.06},
+        {x: 0.08, z: 0.05, rotX: 0.14, rotZ: -0.22, yOff: 0.02},
+        {x: -0.08, z: 0.05, rotX: 0.14, rotZ: 0.22, yOff: 0.02},
+        {x: 0.06, z: -0.08, rotX: -0.18, rotZ: -0.16, yOff: 0.0},
+        {x: -0.06, z: -0.08, rotX: -0.18, rotZ: 0.16, yOff: 0.0},
+      ];
+
+      const sheaf = new THREE.Group();
+      sheaf.position.y = 0.56;
+      sheaf.rotation.z = -0.18;
+
+      for (let i = 0; i < arrowSpecs.length; i++) {
+        const spec = arrowSpecs[i];
+        const arrow = new THREE.Group();
+        arrow.position.set(spec.x, spec.yOff, spec.z);
+        arrow.rotation.set(spec.rotX, 0, spec.rotZ);
+
+        const shaft = new THREE.Mesh(shaftGeo, mats.woodWarm);
+        arrow.add(shaft);
+
+        const head = new THREE.Mesh(headGeo, mats.steelBright);
+        head.position.y = 0.54;
+        arrow.add(head);
+
+        const vaneMat = i === 0 ? mats.roofTerracotta : mats.ivoryPawn;
+        const vaneA = new THREE.Mesh(featherGeo, vaneMat);
+        vaneA.position.y = -0.36;
+        arrow.add(vaneA);
+
+        const vaneB = new THREE.Mesh(featherGeo, vaneMat);
+        vaneB.position.y = -0.36;
+        vaneB.rotation.y = Math.PI / 2;
+        arrow.add(vaneB);
+
+        sheaf.add(arrow);
+      }
+
+      // Leather binding sleeve + brass tension ring
+      const collar = new THREE.Mesh(
+        this.trackGeo(new THREE.CylinderGeometry(0.18, 0.19, 0.16, 12)),
+        mats.woodDark,
+      );
+      collar.position.y = -0.04;
+      sheaf.add(collar);
+
+      const brassRing = new THREE.Mesh(
+        this.trackGeo(new THREE.TorusGeometry(0.19, 0.028, 8, 20)),
+        mats.brassBurnished,
+      );
+      brassRing.rotation.x = Math.PI / 2;
+      brassRing.position.y = -0.04;
+      sheaf.add(brassRing);
+
+      group.add(sheaf);
+      return {group};
+    }
+
+    if (tool === 'AMMO_FIRE') {
+      // Incendiary iron-caged firebomb with blazing multi-layer flames & orbiting sparks
+      if (!this.ammoFireCoreMat) {
+        this.ammoFireCoreMat = this.trackMat(
+          new THREE.MeshStandardMaterial({
+            color: '#fef08a',
+            emissive: '#f59e0b',
+            emissiveIntensity: 1.45,
+            roughness: 0.25,
+            metalness: 0.0,
+          }),
+        );
+      }
+      if (!this.ammoFireOuterMat) {
+        this.ammoFireOuterMat = this.trackMat(
+          new THREE.MeshStandardMaterial({
+            color: '#fb923c',
+            emissive: '#ea580c',
+            emissiveIntensity: 1.15,
+            roughness: 0.35,
+            metalness: 0.0,
+          }),
+        );
+      }
+      if (!this.ammoFireTipMat) {
+        this.ammoFireTipMat = this.trackMat(
+          new THREE.MeshStandardMaterial({
+            color: '#ef4444',
+            emissive: '#dc2626',
+            emissiveIntensity: 0.9,
+            roughness: 0.4,
+            metalness: 0.0,
+          }),
+        );
+      }
+
+      // Grounded iron crucible base
+      const cradle = new THREE.Mesh(
+        this.trackGeo(new THREE.CylinderGeometry(0.24, 0.3, 0.12, 12)),
+        mats.steelDark,
+      );
+      cradle.position.y = 0.06;
+      group.add(cradle);
+
+      // Glowing molten incendiary sphere
+      const core = new THREE.Mesh(
+        this.trackGeo(new THREE.SphereGeometry(0.31, 16, 12)),
+        this.ammoFireOuterMat,
+      );
+      core.position.y = 0.38;
+      group.add(core);
+
+      // Forged iron cage ribs around the burning sphere
+      const ribGeo = this.trackGeo(new THREE.TorusGeometry(0.33, 0.026, 8, 22));
+      const ribA = new THREE.Mesh(ribGeo, mats.steelDark);
+      ribA.position.y = 0.38;
+      group.add(ribA);
+
+      const ribB = new THREE.Mesh(ribGeo, mats.steelDark);
+      ribB.position.y = 0.38;
+      ribB.rotation.y = Math.PI / 2;
+      group.add(ribB);
+
+      const ribC = new THREE.Mesh(ribGeo, mats.brassBurnished);
+      ribC.position.y = 0.38;
+      ribC.rotation.x = Math.PI / 2;
+      group.add(ribC);
+
+      // Layered 3D flame crown
+      const flameCrown = new THREE.Group();
+      flameCrown.position.y = 0.6;
+
+      const mainFlame = new THREE.Mesh(
+        this.trackGeo(new THREE.ConeGeometry(0.18, 0.56, 6)),
+        this.ammoFireCoreMat,
+      );
+      mainFlame.position.y = 0.24;
+      flameCrown.add(mainFlame);
+
+      const sideFlames: Array<{
+        x: number;
+        z: number;
+        rotX: number;
+        rotZ: number;
+        scale: number;
+        mat: THREE.Material;
+      }> = [
+        {x: 0.14, z: 0.08, rotX: 0.18, rotZ: -0.28, scale: 0.85, mat: this.ammoFireOuterMat},
+        {x: -0.15, z: 0.06, rotX: 0.14, rotZ: 0.3, scale: 0.82, mat: this.ammoFireOuterMat},
+        {x: 0.04, z: -0.15, rotX: -0.26, rotZ: -0.1, scale: 0.78, mat: this.ammoFireTipMat},
+        {x: -0.06, z: 0.14, rotX: 0.24, rotZ: 0.14, scale: 0.74, mat: this.ammoFireTipMat},
+      ];
+      const tongueGeo = this.trackGeo(new THREE.ConeGeometry(0.13, 0.42, 5));
+      for (const sf of sideFlames) {
+        const tongue = new THREE.Mesh(tongueGeo, sf.mat);
+        tongue.position.set(sf.x, 0.16, sf.z);
+        tongue.rotation.set(sf.rotX, 0, sf.rotZ);
+        tongue.scale.setScalar(sf.scale);
+        flameCrown.add(tongue);
+      }
+
+      // Orbiting sparks
+      const sparkGeo = this.trackGeo(new THREE.OctahedronGeometry(0.045, 0));
+      const sparkPositions: Array<[number, number, number]> = [
+        [0.34, 0.28, 0.12],
+        [-0.32, 0.42, -0.14],
+        [0.1, 0.58, -0.26],
+      ];
+      for (const [sx, sy, sz] of sparkPositions) {
+        const spark = new THREE.Mesh(sparkGeo, this.ammoFireCoreMat);
+        spark.position.set(sx, sy, sz);
+        flameCrown.add(spark);
+      }
+
+      group.add(flameCrown);
+      return {group, spinObj: flameCrown};
+    }
 
     if (tool === 'FLARE' || tool === 'REGENERATOR') {
       const isRegen = tool === 'REGENERATOR';
@@ -243,15 +509,18 @@ class FigurinePreviewRenderer {
       head.position.y = 0.34;
       hammerPivot.add(head);
 
-      const accentBand = new THREE.Mesh(
-        this.trackGeo(new THREE.BoxGeometry(0.12, 0.18, 0.18)),
-        this.trackMat(
+      if (!this.demolishAccentMat) {
+        this.demolishAccentMat = this.trackMat(
           new THREE.MeshStandardMaterial({
             color: '#e11d48',
             roughness: 0.45,
             metalness: 0.25,
           }),
-        ),
+        );
+      }
+      const accentBand = new THREE.Mesh(
+        this.trackGeo(new THREE.BoxGeometry(0.12, 0.18, 0.18)),
+        this.demolishAccentMat,
       );
       accentBand.position.y = 0.34;
       hammerPivot.add(accentBand);
@@ -284,7 +553,12 @@ class FigurinePreviewRenderer {
     let handle: FigurineHandle | null = null;
     let extraSpinObj: THREE.Object3D | undefined;
 
-    if (tool === 'FLARE' || tool === 'REGENERATOR' || tool === 'DEMOLISH') {
+    if (
+      tool === 'FLARE' ||
+      tool === 'REGENERATOR' ||
+      tool === 'DEMOLISH' ||
+      isAmmoPreviewId(tool)
+    ) {
       const built = this.createExtraToolModel(tool);
       modelGroup = built.group;
       extraSpinObj = built.spinObj;

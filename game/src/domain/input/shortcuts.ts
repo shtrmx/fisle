@@ -8,6 +8,7 @@ export interface ShortcutBinding {
 export interface ShortcutGroup {
   readonly id:
     | 'units'
+    | 'siege'
     | 'economy'
     | 'defense'
     | 'extra'
@@ -31,7 +32,14 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
       {id: 'unit-spearman', keys: ['2'], label: 'Копейщик'},
       {id: 'unit-baron', keys: ['3'], label: 'Барон'},
       {id: 'unit-knight', keys: ['4'], label: 'Рыцарь'},
-      {id: 'unit-catapult', keys: ['5'], label: 'Катапульта'},
+    ],
+  },
+  {
+    id: 'siege',
+    title: 'Осада',
+    items: [
+      {id: 'siege-catapult', keys: ['5'], label: 'Катапульта'},
+      {id: 'siege-heavy-catapult', keys: ['T'], label: 'Осадный требушет'},
     ],
   },
   {
@@ -72,8 +80,7 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
       },
       {
         id: 'turn-end',
-        keys: ['Space'],
-        altKeys: ['Enter'],
+        keys: ['Enter'],
         label: 'Завершить ход',
       },
       {id: 'turn-next-unit', keys: ['Tab'], label: 'Следующий готовый юнит'},

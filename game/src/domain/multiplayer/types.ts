@@ -1,5 +1,6 @@
 import type {HexKey} from '@/domain/hex/hexCoordinates';
 import type {
+  CatapultAmmoType,
   ExchangeOffer,
   FactionId,
   GameConfig,
@@ -111,6 +112,8 @@ export interface RoomHistoryEntry {
   readonly nickname: string;
   readonly isHost: boolean;
   readonly isCreator: boolean;
+  readonly isParticipant?: boolean;
+  readonly hasDirectSeat?: boolean;
   readonly isPaused: boolean;
   readonly onlineCount: number;
   readonly totalPlayers: number;
@@ -143,6 +146,7 @@ export type GameActionPayload =
       readonly kind: 'CATAPULT_FIRE';
       readonly catapultKey: HexKey;
       readonly targetKey: HexKey;
+      readonly ammoType?: CatapultAmmoType;
     }
   | {
       readonly kind: 'DEMOLISH';
@@ -158,6 +162,12 @@ export type GameActionPayload =
       readonly kind: 'PLACE_REGENERATOR';
       readonly provinceId: string;
       readonly targetKey: HexKey;
+    }
+  | {
+      readonly kind: 'TRANSFER_PROVINCE_MONEY';
+      readonly fromProvinceId: string;
+      readonly toProvinceId: string;
+      readonly amount: number;
     }
   | {readonly kind: 'UNDO'}
   | {readonly kind: 'END_TURN'};

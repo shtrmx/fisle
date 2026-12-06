@@ -4,13 +4,45 @@ import http from 'node:http';
 import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import zlib from 'node:zlib';
+import dotenv from 'dotenv';
 import express, {type Request, type Response} from 'express';
 import {WebSocketServer} from 'ws';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const IS_BUNDLED_DIST = path.basename(__dirname) === 'dist';
+const GAME_DIR = IS_BUNDLED_DIST ? path.resolve(__dirname, '..') : __dirname;
+const DIST_DIR = IS_BUNDLED_DIST ? __dirname : path.resolve(__dirname, 'dist');
 
-const PORT = Number(process.env.PORT) || 3000;
+function loadEnvFiles(): void {
+  const candidates = Array.from(
+    new Set([
+      path.resolve(GAME_DIR, '.env'),
+      path.resolve(GAME_DIR, '..', '.env'),
+      path.resolve(process.cwd(), '.env'),
+    ]),
+  );
+  for (const envPath of candidates) {
+    if (fs.existsSync(envPath)) {
+      dotenv.config({path: envPath, override: false, quiet: true});
+    }
+  }
+}
+
+function parsePortEnv(...values: Array<string | undefined>): number {
+  for (const raw of values) {
+    if (raw === undefined || raw.trim() === '') continue;
+    const parsed = Number(raw.trim());
+    if (Number.isInteger(parsed) && parsed > 0 && parsed <= 65535) {
+      return parsed;
+    }
+  }
+  return 3000;
+}
+
+loadEnvFiles();
+
+const PORT = parsePortEnv(process.env.PORT, process.env.SERVER_PORT);
 const IS_DEV = process.env.DEV_SERVER === '1';
 const PLAYER_COOKIE_NAME = 'fisle_player_id';
 const CLIENT_ID_HEADER = 'x-fisle-client-id';
@@ -93,12 +125,12 @@ function ensurePlayerCookie(req: Request, res: Response): string {
 }
 
 async function loadRoomManagerClass() {
-  const bundledPath = path.resolve(__dirname, 'dist', 'roomManager.mjs');
+  const bundledPath = path.resolve(DIST_DIR, 'roomManager.mjs');
   if (!IS_DEV && fs.existsSync(bundledPath)) {
     const mod = await import(pathToFileURL(bundledPath).href);
     return mod.RoomManager;
   }
-  const sourcePath = path.resolve(__dirname, 'server', 'roomManager.ts');
+  const sourcePath = path.resolve(GAME_DIR, 'server', 'roomManager.ts');
   const mod = await import(pathToFileURL(sourcePath).href);
   return mod.RoomManager;
 }
@@ -132,8 +164,15 @@ async function startServer(): Promise<void> {
 
   app.get('/api/rooms/history', (req, res) => {
     const cookieId = ensurePlayerCookie(req, res);
+    const rawCodes =
+      typeof req.query.codes === 'string' ? req.query.codes : '';
+    const extraCodes = rawCodes
+      .split(',')
+      .map((c) => c.trim().toUpperCase().replace(/[^A-Z0-9]/g, ''))
+      .filter((c) => c.length >= 4 && c.length <= 12)
+      .slice(0, 30);
     res.setHeader('Cache-Control', 'no-store');
-    res.json(roomManager.getPlayerRoomHistory(cookieId));
+    res.json(roomManager.getPlayerRoomHistory(cookieId, extraCodes));
   });
 
   // REST endpoint for previewing a room before joining (available colors, slots, status)
@@ -212,7 +251,16 @@ async function startServer(): Promise<void> {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(__dirname, 'dist');
+    const distDir = DIST_DIR;
+    const blockedServerFiles = new Set(['/server.mjs', '/roomManager.mjs']);
+    app.use((req, res, next) => {
+      if (blockedServerFiles.has(req.path)) {
+        res.status(404).end();
+        return;
+      }
+      next();
+    });
+
     const mimeTypes: Record<string, string> = {
       '.html': 'text/html; charset=utf-8',
       '.js': 'application/javascript; charset=utf-8',
@@ -300,7 +348,14 @@ async function startServer(): Promise<void> {
   }
 
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`Server listening on http://0.0.0.0:${PORT}`);
+    const status = roomManager.getServerStatus(null);
+    const maxPerPlayer =
+      process.env.MAX_ROOMS_PER_PLAYER ??
+      process.env.MAX_ROOMS_PER_CREATOR ??
+      '3';
+    console.log(
+      `Server listening on http://0.0.0.0:${PORT} (MAX_ROOMS=${status.maxRooms}, MAX_ROOMS_PER_PLAYER=${maxPerPlayer})`,
+    );
   });
 }
 

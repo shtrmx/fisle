@@ -673,6 +673,8 @@ export function createInitialGameState(
     nextFlareId: 1,
     regenerators: [],
     nextRegeneratorId: 1,
+    fireZones: [],
+    nextFireZoneId: 1,
     tradingPosts: [],
     nextTradingPostId: 1,
     winner: null,
@@ -726,7 +728,7 @@ export function recalculateFactionSummaries(state: GameState): void {
     const hasProvince = Object.values(state.provinces).some(
       (p) => p.faction === fId,
     );
-    info.isEliminated = !hasProvince;
+    info.isEliminated = info.isEliminated || !hasProvince;
     if (!info.isEliminated) {
       aliveFactions.push(fId);
     }

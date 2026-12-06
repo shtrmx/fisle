@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {onBeforeUnmount, onMounted, ref} from 'vue';
 import {EntityType} from '@/domain/game/types';
+import {parseRoomCodeFromHash} from '@/infrastructure/multiplayer/wsClient';
 import {useGameStore} from '@/application/stores/useGameStore';
 import {useCameraKeyboardControls} from '@/application/composables/useCameraKeyboardControls';
 import GameViewport from '@/presentation/GameViewport.vue';
@@ -163,7 +164,9 @@ function onKeyDown(e: KeyboardEvent): void {
 
   switch (code) {
     case 'Escape':
-      if (store.activeTool || store.selectedUnitKey) {
+      if (store.pendingCatapultShot) {
+        store.cancelPendingCatapultShot();
+      } else if (store.activeTool || store.selectedUnitKey) {
         store.clearSelection();
       } else {
         store.showPauseDialog = true;
@@ -218,7 +221,6 @@ function onKeyDown(e: KeyboardEvent): void {
     case 'KeyX':
       store.selectTool('DEMOLISH');
       break;
-    case 'Space':
     case 'Enter':
       e.preventDefault();
       store.endTurn();
@@ -243,6 +245,9 @@ function onKeyDown(e: KeyboardEvent): void {
     case 'Numpad5':
       store.selectTool(EntityType.CATAPULT);
       break;
+    case 'KeyT':
+      store.selectTool(EntityType.HEAVY_CATAPULT);
+      break;
     case 'Digit6':
     case 'Numpad6':
       store.selectTool(EntityType.FARM);
@@ -264,12 +269,25 @@ function onKeyDown(e: KeyboardEvent): void {
   }
 }
 
+function handleHashChange(): void {
+  const inviteCode = parseRoomCodeFromHash(window.location.hash);
+  if (inviteCode) {
+    store.openInviteRoom(inviteCode);
+  }
+}
+
 onMounted(() => {
   window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('hashchange', handleHashChange);
+  const initialInvite = parseRoomCodeFromHash(window.location.hash);
+  if (initialInvite) {
+    store.openInviteRoom(initialInvite);
+  }
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeyDown);
+  window.removeEventListener('hashchange', handleHashChange);
 });
 </script>
 

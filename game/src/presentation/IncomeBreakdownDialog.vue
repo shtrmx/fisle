@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {computed, ref, watch} from 'vue';
 import {
+  ArrowRightLeft,
   Ban,
   Coins,
   Handshake,
@@ -13,18 +14,88 @@ import {useGameStore} from '@/application/stores/useGameStore';
 import ModalDialog from '@/components/ui/dialog/ModalDialog.vue';
 import {Button} from '@/components/ui/button';
 import Separator from '@/components/ui/separator/Separator.vue';
+import Slider from '@/components/ui/slider/Slider.vue';
 
 const store = useGameStore();
 const breakdown = computed(() => store.selectedProvinceBreakdown);
 const confirmCancelId = ref<number | null>(null);
 
+const targetProvinceId = ref<string | null>(null);
+const transferAmount = ref<number>(0);
+
+const ownProvinces = computed(() => {
+  void store.boardVersion;
+  return store.activeFactionProvinces;
+});
+
+const otherProvinces = computed(() => {
+  const currentId = store.selectedProvince?.id ?? null;
+  return ownProvinces.value.filter((p) => p.id !== currentId);
+});
+
+const provinceIndexById = computed<Record<string, number>>(() => {
+  const map: Record<string, number> = {};
+  ownProvinces.value.forEach((p, idx) => {
+    map[p.id] = idx + 1;
+  });
+  return map;
+});
+
+const maxTransferAmount = computed(() =>
+  Math.max(0, Math.floor(store.selectedProvince?.money ?? 0)),
+);
+
+const selectedTargetProvince = computed(
+  () =>
+    otherProvinces.value.find((p) => p.id === targetProvinceId.value) ??
+    otherProvinces.value[0] ??
+    null,
+);
+
+const canTransferMoney = computed(
+  () =>
+    store.isHumanTurn &&
+    Boolean(store.selectedProvince) &&
+    Boolean(selectedTargetProvince.value) &&
+    transferAmount.value > 0 &&
+    transferAmount.value <= maxTransferAmount.value,
+);
+
+function syncTransferDefaults(): void {
+  const others = otherProvinces.value;
+  if (others.length === 0) {
+    targetProvinceId.value = null;
+    transferAmount.value = 0;
+    return;
+  }
+  if (!others.some((p) => p.id === targetProvinceId.value)) {
+    // Prefer an endangered province if one exists, otherwise the first sibling
+    const endangered = others.find((p) => p.money + p.netIncome < 0);
+    targetProvinceId.value = (endangered ?? others[0]).id;
+  }
+  const max = maxTransferAmount.value;
+  if (max <= 0) {
+    transferAmount.value = 0;
+  } else if (transferAmount.value <= 0 || transferAmount.value > max) {
+    transferAmount.value = Math.max(1, Math.min(max, Math.round(max / 2)));
+  }
+}
+
 watch(
-  () => store.showIncomeDialog,
-  (isOpen) => {
+  () => [
+    store.showIncomeDialog,
+    store.selectedProvince?.id,
+    maxTransferAmount.value,
+    otherProvinces.value.length,
+  ],
+  ([isOpen]) => {
     if (!isOpen) {
       confirmCancelId.value = null;
+      return;
     }
+    syncTransferDefaults();
   },
+  {immediate: true},
 );
 
 const canBreakTreaty = computed(
@@ -77,6 +148,36 @@ const activeSubsidyRows = computed(() => {
   return rows;
 });
 
+function selectSourceProvince(provinceId: string): void {
+  store.selectedProvinceId = provinceId;
+  syncTransferDefaults();
+}
+
+function setTransferFraction(fraction: number): void {
+  const max = maxTransferAmount.value;
+  if (max <= 0) {
+    transferAmount.value = 0;
+    return;
+  }
+  transferAmount.value = Math.max(1, Math.min(max, Math.round(max * fraction)));
+}
+
+function handleTransferMoney(): void {
+  if (
+    !canTransferMoney.value ||
+    !store.selectedProvince ||
+    !selectedTargetProvince.value
+  ) {
+    return;
+  }
+  store.transferMoneyBetweenProvinces(
+    store.selectedProvince.id,
+    selectedTargetProvince.value.id,
+    transferAmount.value,
+  );
+  syncTransferDefaults();
+}
+
 function handleConfirmCancel(subsidyId: number): void {
   confirmCancelId.value = null;
   store.cancelSubsidy(subsidyId);
@@ -87,10 +188,48 @@ function handleConfirmCancel(subsidyId: number): void {
   <ModalDialog
     :open="store.showIncomeDialog"
     title="Экономика"
-    content-class="w-[min(94vw,520px)] max-h-[86vh] overflow-y-auto"
+    content-class="w-[min(94vw,540px)] max-h-[88vh] overflow-y-auto"
     @update:open="(val) => (store.showIncomeDialog = val)"
   >
     <div v-if="breakdown" class="space-y-4">
+      <!-- Province Switcher when player owns 2+ provinces -->
+      <div v-if="ownProvinces.length >= 2" class="space-y-1.5">
+        <div class="text-[11px] font-medium text-muted-foreground">
+          Провинции ({{ ownProvinces.length }})
+        </div>
+        <div class="flex flex-wrap gap-1.5">
+          <Button
+            v-for="prov in ownProvinces"
+            :key="prov.id"
+            :variant="
+              store.selectedProvince?.id === prov.id ? 'default' : 'outline'
+            "
+            size="sm"
+            class="h-7 gap-1.5 px-2.5 text-xs font-mono tabular-nums"
+            @click="selectSourceProvince(prov.id)"
+          >
+            <span class="font-sans font-semibold">
+              #{{ provinceIndexById[prov.id] }}
+            </span>
+            <span>{{ prov.money }} з.</span>
+            <span
+              class="text-[10px]"
+              :class="
+                store.selectedProvince?.id === prov.id
+                  ? 'opacity-85'
+                  : prov.money + prov.netIncome < 0
+                    ? 'text-rose-400'
+                    : prov.netIncome >= 0
+                      ? 'text-emerald-400'
+                      : 'text-rose-300'
+              "
+            >
+              ({{ prov.netIncome >= 0 ? `+${prov.netIncome}` : prov.netIncome }})
+            </span>
+          </Button>
+        </div>
+      </div>
+
       <!-- Top Summary KPIs -->
       <div class="grid grid-cols-3 gap-2">
         <div class="rounded-lg border border-border bg-secondary/50 p-2.5">
@@ -131,6 +270,133 @@ function handleConfirmCancel(subsidyId: number): void {
               (банкрот!)
             </span>
           </div>
+        </div>
+      </div>
+
+      <!-- Inter-Province Gold Transfer (shown when player has 2+ provinces) -->
+      <div
+        v-if="otherProvinces.length > 0 && store.selectedProvince"
+        class="space-y-2.5 rounded-lg border border-border bg-secondary/35 p-3"
+      >
+        <div class="flex items-center justify-between text-xs font-semibold text-foreground">
+          <span class="flex items-center gap-1.5">
+            <ArrowRightLeft class="size-3.5 text-primary" />
+            Перевод между провинциями
+          </span>
+          <span class="font-mono text-[11px] text-muted-foreground tabular-nums">
+            Из #{{ provinceIndexById[store.selectedProvince.id] }} ({{ maxTransferAmount }} з.)
+          </span>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+          <button
+            v-for="prov in otherProvinces"
+            :key="prov.id"
+            type="button"
+            class="flex items-center justify-between rounded-md border px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer"
+            :class="
+              selectedTargetProvince?.id === prov.id
+                ? 'border-primary bg-primary/15 text-foreground'
+                : 'border-border/70 bg-background/40 text-muted-foreground hover:bg-secondary/60'
+            "
+            @click="targetProvinceId = prov.id"
+          >
+            <span class="font-medium text-foreground">
+              Провинция #{{ provinceIndexById[prov.id] }}
+              <span class="text-[11px] text-muted-foreground">
+                ({{ prov.hexKeys.length }} г.)
+              </span>
+            </span>
+            <span class="font-mono text-[11px] tabular-nums">
+              <span class="text-primary">{{ prov.money }}</span>
+              <span
+                class="ml-1"
+                :class="
+                  prov.money + prov.netIncome < 0
+                    ? 'text-rose-400 font-semibold'
+                    : prov.netIncome >= 0
+                      ? 'text-emerald-400'
+                      : 'text-rose-300'
+                "
+              >
+                {{
+                  prov.money + prov.netIncome < 0
+                    ? 'банкрот!'
+                    : prov.netIncome >= 0
+                      ? `+${prov.netIncome}`
+                      : prov.netIncome
+                }}
+              </span>
+            </span>
+          </button>
+        </div>
+
+        <div v-if="maxTransferAmount > 0" class="space-y-2">
+          <div class="flex items-center justify-between text-xs">
+            <span class="text-muted-foreground">Сумма перевода</span>
+            <span class="flex items-center gap-1 font-mono font-bold text-primary tabular-nums">
+              <Coins class="size-3.5" />
+              {{ transferAmount }}
+            </span>
+          </div>
+
+          <Slider
+            :model-value="[transferAmount]"
+            :min="1"
+            :max="maxTransferAmount"
+            :step="1"
+            :disabled="!store.isHumanTurn"
+            @update:model-value="(vals) => (transferAmount = vals[0] ?? 1)"
+          />
+
+          <div class="flex items-center justify-between gap-2 pt-0.5">
+            <div class="flex items-center gap-1">
+              <Button
+                variant="outline"
+                size="sm"
+                class="h-7 px-2 text-[11px] font-mono"
+                :disabled="!store.isHumanTurn"
+                @click="setTransferFraction(0.25)"
+              >
+                25%
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                class="h-7 px-2 text-[11px] font-mono"
+                :disabled="!store.isHumanTurn"
+                @click="setTransferFraction(0.5)"
+              >
+                50%
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                class="h-7 px-2 text-[11px]"
+                :disabled="!store.isHumanTurn"
+                @click="setTransferFraction(1)"
+              >
+                Всё
+              </Button>
+            </div>
+
+            <Button
+              variant="default"
+              size="sm"
+              class="h-7 gap-1.5 px-3 text-xs"
+              :disabled="!canTransferMoney"
+              @click="handleTransferMoney"
+            >
+              <ArrowRightLeft class="size-3.5" />
+              <span>Перевести</span>
+            </Button>
+          </div>
+          <div v-if="!store.isHumanTurn" class="text-[11px] text-muted-foreground">
+            Перевод доступен только во время вашего хода.
+          </div>
+        </div>
+        <div v-else class="text-[11px] text-muted-foreground">
+          В казне выбранной провинции нет золота для перевода.
         </div>
       </div>
 

@@ -26,9 +26,23 @@ export function hexKey(q: number, r: number): HexKey {
   return `${q},${r}`;
 }
 
+const MAX_HEX_CACHE_SIZE = 4096;
+const parsedKeyCache = new Map<HexKey, AxialCoord>();
+const neighborKeysCache = new Map<HexKey, HexKey[]>();
+
 export function parseHexKey(key: HexKey): AxialCoord {
-  const [qStr, rStr] = key.split(',');
-  return {q: Number(qStr), r: Number(rStr)};
+  const cached = parsedKeyCache.get(key);
+  if (cached) return cached;
+  const commaIdx = key.indexOf(',');
+  const coord: AxialCoord = {
+    q: +key.slice(0, commaIdx),
+    r: +key.slice(commaIdx + 1),
+  };
+  if (parsedKeyCache.size >= MAX_HEX_CACHE_SIZE) {
+    parsedKeyCache.clear();
+  }
+  parsedKeyCache.set(key, coord);
+  return coord;
 }
 
 export function getNeighborCoords(coord: AxialCoord): AxialCoord[] {
@@ -39,8 +53,22 @@ export function getNeighborCoords(coord: AxialCoord): AxialCoord[] {
 }
 
 export function getNeighborKeys(key: HexKey): HexKey[] {
+  const cached = neighborKeysCache.get(key);
+  if (cached) return cached;
   const {q, r} = parseHexKey(key);
-  return HEX_DIRECTIONS.map((dir) => hexKey(q + dir.q, r + dir.r));
+  const neighbors: HexKey[] = [
+    `${q + 1},${r}`,
+    `${q + 1},${r - 1}`,
+    `${q},${r - 1}`,
+    `${q - 1},${r}`,
+    `${q - 1},${r + 1}`,
+    `${q},${r + 1}`,
+  ];
+  if (neighborKeysCache.size >= MAX_HEX_CACHE_SIZE) {
+    neighborKeysCache.clear();
+  }
+  neighborKeysCache.set(key, neighbors);
+  return neighbors;
 }
 
 export function hexDistance(a: AxialCoord, b: AxialCoord): number {

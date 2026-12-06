@@ -93,7 +93,7 @@ watch(
   () => store.showMainMenu,
   (visible) => {
     if (visible) {
-      view.value = 'home';
+      view.value = store.pendingInviteRoomCode ? 'join' : 'home';
       formResetKey.value += 1;
       store.refreshSaveSlots();
       void store.refreshRoomHistory();
@@ -103,6 +103,16 @@ watch(
     }
   },
   {immediate: true},
+);
+
+watch(
+  () => store.pendingInviteRoomCode,
+  (code) => {
+    if (code && store.showMainMenu) {
+      view.value = 'join';
+      formResetKey.value += 1;
+    }
+  },
 );
 
 onMounted(() => {
@@ -117,6 +127,9 @@ onBeforeUnmount(() => {
 });
 
 function switchView(next: CardView): void {
+  if (next === 'home' && store.pendingInviteRoomCode) {
+    store.clearPendingInviteRoomCode();
+  }
   view.value = next;
   if (next !== 'home') {
     formResetKey.value += 1;
@@ -260,6 +273,7 @@ function handleSetupBack(): void {
             :initial-tab="view"
             :show-tabs="false"
             :reset-key="formResetKey"
+            :initial-join-code="view === 'join' ? store.pendingInviteRoomCode : null"
             @header-change="(h) => (setupHeader = h)"
             @cancel="switchView('home')"
           />

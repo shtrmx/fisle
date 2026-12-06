@@ -1,5 +1,5 @@
 import {defineStore} from 'pinia';
-import {computed, ref, shallowRef} from 'vue';
+import {computed, ref, shallowRef, triggerRef} from 'vue';
 import type {HexKey} from '@/domain/hex/hexCoordinates';
 import {
   advanceTurn,
@@ -14,8 +14,11 @@ import {
   executeDemolishBuilding,
   executeLaunchFlare,
   executePlaceRegenerator,
+  executeTransferProvinceMoney,
   executeUnitMove,
   getActiveFaction,
+  getHexKeysInRadius,
+  isSiegeDamageableCell,
 } from '@/domain/game/gameEngine';
 import {
   cancelDiplomaticSubsidy as domainCancelSubsidy,
@@ -35,6 +38,7 @@ import {
 } from '@/domain/game/diplomacyService';
 import {createInitialGameState} from '@/domain/game/mapGenerator';
 import {
+  canAttackFaction,
   computeProvinceEconomyBreakdown,
   computeVisibleHexes,
   countEntityTypeInProvince,
@@ -43,11 +47,17 @@ import {
   FLARE_COST,
   FLARE_RADIUS,
   getActiveSubsidiesForFaction,
+  getCatapultAmmoBlastRadius,
+  getCatapultAmmoCost,
+  getCatapultAmmoRange,
   getHexCoverageArea,
   getHexProtection,
   getProvincePurchaseCost,
   getPurchaseCost,
   getRelation,
+  isAmmoAllowedForEntity,
+  isCatapult,
+  isProtectedCountryCell,
   isUnit,
   REGENERATOR_COST,
   REGENERATOR_RADIUS,
@@ -59,6 +69,7 @@ import {
 import {
   AiDifficulty,
   CameraMode,
+  CatapultAmmoType,
   DiplomaticMessageStatus,
   DiplomaticRelation,
   EntityType,
@@ -79,6 +90,7 @@ import {
   type PurchasableEntity,
 } from '@/domain/game/types';
 import {runSingleAiStep} from '@/domain/ai/aiService';
+import {evaluateWorldPower} from '@/domain/ai/aiStrategy';
 import {soundService} from '@/application/services/soundService';
 import type {
   ChatMessage,
@@ -92,7 +104,11 @@ import type {
   RoomStatus,
   ServerWsMessage,
 } from '@/domain/multiplayer/types';
-import {wsClient} from '@/infrastructure/multiplayer/wsClient';
+import {
+  clearRoomHashFromUrl,
+  parseRoomCodeFromHash,
+  wsClient,
+} from '@/infrastructure/multiplayer/wsClient';
 import {
   deleteSaveSlot,
   listSaveSlots,
@@ -148,11 +164,17 @@ export interface SonnerItem {
 const DEFAULT_SONNER_DURATION_MS = 5000;
 
 export const useGameStore = defineStore('antiyoyGame', () => {
-  const gameState = ref<GameState>(
+  const gameState = shallowRef<GameState>(
     createInitialGameState(createMenuDemoConfig()),
   );
   const selectedProvinceId = ref<string | null>(null);
   const selectedUnitKey = ref<HexKey | null>(null);
+  const selectedCatapultAmmo = ref<CatapultAmmoType>(CatapultAmmoType.STONE);
+  const pendingCatapultShot = ref<{
+    catapultKey: HexKey;
+    targetKey: HexKey;
+    ammoType: CatapultAmmoType;
+  } | null>(null);
   const activeTool = ref<ActiveToolType | null>(null);
   const hoveredHexKey = ref<HexKey | null>(null);
   const toastMessage = ref<string | null>(null);
@@ -171,6 +193,7 @@ export const useGameStore = defineStore('antiyoyGame', () => {
   const hudCollapsed = ref(false);
   const showNewGameDialog = ref(false);
   const newGameDialogInitialTab = ref<'create' | 'join'>('create');
+  const pendingInviteRoomCode = ref<string | null>(null);
   const showMainMenu = ref(true);
   const showPauseDialog = ref(false);
   const showRulesDialog = ref(false);
@@ -201,6 +224,7 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     id: number;
     centerKey: HexKey;
     radius: number;
+    minRadius?: number;
     kind: CoverageAreaKind;
   } | null>(null);
 
@@ -250,6 +274,7 @@ export const useGameStore = defineStore('antiyoyGame', () => {
   let landPickerSeq = 1;
   let localNotifSeq = 1;
   let sonnerSeq = 1;
+  let pendingHistoryRejoinCode: string | null = null;
   const sonnerTimers = new Map<string, number>();
 
   window.setInterval(() => {
@@ -455,15 +480,22 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     }
   }
 
+  function bumpBoardVersion(): void {
+    triggerRef(gameState);
+    boardVersion.value++;
+  }
+
   function emitAreaPulse(
     centerKey: HexKey,
     radius: number,
     kind: CoverageAreaKind,
+    minRadius?: number,
   ): void {
     areaPulseSignal.value = {
       id: areaPulseCounter++,
       centerKey,
       radius,
+      minRadius,
       kind,
     };
   }
@@ -478,7 +510,7 @@ export const useGameStore = defineStore('antiyoyGame', () => {
       viewerFactionId.value,
     );
     if (area) {
-      emitAreaPulse(area.centerKey, area.radius, area.kind);
+      emitAreaPulse(area.centerKey, area.radius, area.kind, area.minRadius);
     }
   }
 
@@ -673,11 +705,12 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     return ownProvs[0] ?? null;
   });
 
-  const activeFactionProvinces = computed<Province[]>(() =>
-    Object.values(gameState.value.provinces)
+  const activeFactionProvinces = computed<Province[]>(() => {
+    void boardVersion.value;
+    return Object.values(gameState.value.provinces)
       .filter((p) => p.faction === viewerFactionId.value)
-      .sort((a, b) => b.hexKeys.length - a.hexKeys.length),
-  );
+      .sort((a, b) => b.hexKeys.length - a.hexKeys.length);
+  });
 
   const onlinePresenceByFaction = computed<
     Record<number, OnlinePlayerSlot | undefined>
@@ -703,12 +736,72 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     return computeReachableHexes(gameState.value, selectedUnitKey.value);
   });
 
+  const selectedCatapultCell = computed<HexCell | null>(() => {
+    void boardVersion.value;
+    if (!isHumanTurn.value || !selectedUnitKey.value) return null;
+    const cell = gameState.value.cells[selectedUnitKey.value];
+    if (
+      !cell ||
+      cell.faction !== viewerFactionId.value ||
+      !isCatapult(cell.entity) ||
+      cell.unitMoved
+    ) {
+      return null;
+    }
+    return cell;
+  });
+
   const catapultTargetSet = computed<Set<HexKey>>(() => {
     void boardVersion.value;
     if (!isHumanTurn.value || !selectedUnitKey.value) {
       return new Set();
     }
-    return computeCatapultTargets(gameState.value, selectedUnitKey.value);
+    return computeCatapultTargets(
+      gameState.value,
+      selectedUnitKey.value,
+      selectedCatapultAmmo.value,
+    );
+  });
+
+  const pendingCatapultBlastSet = computed<Set<HexKey>>(() => {
+    void boardVersion.value;
+    const pending = pendingCatapultShot.value;
+    if (!isHumanTurn.value || !pending) return new Set();
+    const viewer = viewerFactionId.value;
+    const radius = getCatapultAmmoBlastRadius(pending.ammoType);
+    const blast = new Set<HexKey>();
+    for (const k of getHexKeysInRadius(
+      gameState.value,
+      pending.targetKey,
+      radius,
+    )) {
+      const c = gameState.value.cells[k];
+      if (!c) continue;
+      if (isProtectedCountryCell(gameState.value, viewer, c)) continue;
+      blast.add(k);
+    }
+    return blast;
+  });
+
+  const pendingCatapultTargetKey = computed<HexKey | null>(() =>
+    isHumanTurn.value ? (pendingCatapultShot.value?.targetKey ?? null) : null,
+  );
+
+  const pendingCatapultHitCount = computed<number>(() => {
+    void boardVersion.value;
+    const pending = pendingCatapultShot.value;
+    if (!isHumanTurn.value || !pending) return 0;
+    const viewer = viewerFactionId.value;
+    let count = 0;
+    for (const k of pendingCatapultBlastSet.value) {
+      const c = gameState.value.cells[k];
+      if (!c) continue;
+      if (visibleHexSet.value && !visibleHexSet.value.has(k)) continue;
+      if (isSiegeDamageableCell(gameState.value, viewer, c, pending.ammoType)) {
+        count++;
+      }
+    }
+    return count;
   });
 
   const buildableHexSet = computed<Set<HexKey>>(() => {
@@ -802,9 +895,15 @@ export const useGameStore = defineStore('antiyoyGame', () => {
   const readyUnitsCount = computed(() => {
     void boardVersion.value;
     const fId = viewerFactionId.value;
-    return Object.values(gameState.value.cells).filter(
-      (c) => c.faction === fId && isUnit(c.entity) && !c.unitMoved,
-    ).length;
+    const cells = gameState.value.cells;
+    let count = 0;
+    for (const key in cells) {
+      const c = cells[key];
+      if (c.faction === fId && isUnit(c.entity) && !c.unitMoved) {
+        count++;
+      }
+    }
+    return count;
   });
 
   const pendingMessagesCount = computed(() => {
@@ -952,7 +1051,7 @@ export const useGameStore = defineStore('antiyoyGame', () => {
 
   function commitEvents(events: GameEvent[]): void {
     latestEvents.value = events;
-    boardVersion.value++;
+    bumpBoardVersion();
     triggerEventSounds(events);
     for (const ev of events) {
       if (!ev.note) continue;
@@ -1203,16 +1302,29 @@ export const useGameStore = defineStore('antiyoyGame', () => {
       case 'pong':
         return;
 
-      case 'error':
+      case 'error': {
         onlineBusy.value = false;
         onlineError.value = msg.message;
+        const failedHistoryCode = pendingHistoryRejoinCode;
+        pendingHistoryRejoinCode = null;
+        if (
+          failedHistoryCode &&
+          (msg.code === 'FORBIDDEN' || msg.code === 'COLOR_TAKEN')
+        ) {
+          openInviteRoom(failedHistoryCode);
+          return;
+        }
         showToast(msg.message);
         return;
+      }
 
       case 'room:joined':
+        pendingHistoryRejoinCode = null;
+        pendingInviteRoomCode.value = null;
         isOnlineMode.value = true;
         localPlayerId.value = msg.credentials.playerId;
         localPlayerFactionId.value = msg.credentials.factionId;
+        wsClient.rememberJoinedRoom(msg.credentials.roomCode);
         wsClient.saveSession({
           ...msg.credentials,
           roomName: msg.snapshot.name,
@@ -1272,6 +1384,8 @@ export const useGameStore = defineStore('antiyoyGame', () => {
         return;
 
       case 'room:left':
+        pendingHistoryRejoinCode = null;
+        clearRoomHashFromUrl();
         wsClient.clearSession();
         wsClient.disconnect();
         if (isOnlineMode.value) {
@@ -1416,9 +1530,14 @@ export const useGameStore = defineStore('antiyoyGame', () => {
   // Establish persistent HttpOnly player ID cookie on first visit
   void wsClient.ensurePlayerIdentity();
 
-  // Auto-reconnect on tab reload if an online session exists
+  // Auto-reconnect on tab reload if an online session exists (unless URL invite points to another room)
+  const initialHashRoomCode = parseRoomCodeFromHash();
   const savedOnlineSession = wsClient.loadSavedSession();
-  if (savedOnlineSession) {
+  if (
+    savedOnlineSession &&
+    (!initialHashRoomCode ||
+      initialHashRoomCode === savedOnlineSession.roomCode.toUpperCase())
+  ) {
     showMainMenu.value = false;
     isOnlineMode.value = true;
     roomCode.value = savedOnlineSession.roomCode;
@@ -1448,6 +1567,32 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     newGameDialogInitialTab.value = tab;
     showPauseDialog.value = false;
     showNewGameDialog.value = true;
+  }
+
+  function openInviteRoom(rawCode: string): void {
+    const cleanCode = rawCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (cleanCode.length < 4) return;
+    if (
+      isOnlineMode.value &&
+      roomCode.value &&
+      roomCode.value.toUpperCase() === cleanCode
+    ) {
+      pendingInviteRoomCode.value = null;
+      return;
+    }
+    showHistoryDialog.value = false;
+    showPauseDialog.value = false;
+    showSaveLoadDialog.value = false;
+    pendingInviteRoomCode.value = cleanCode;
+    if (!showMainMenu.value) {
+      newGameDialogInitialTab.value = 'join';
+      showNewGameDialog.value = true;
+    }
+  }
+
+  function clearPendingInviteRoomCode(): void {
+    pendingInviteRoomCode.value = null;
+    clearRoomHashFromUrl();
   }
 
   async function createOnlineRoom(
@@ -1551,18 +1696,28 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     }
   }
 
-  async function rejoinRoomFromHistory(code: string): Promise<void> {
+  async function rejoinRoomFromHistory(
+    code: string,
+    hasDirectSeat?: boolean,
+  ): Promise<void> {
     const cleanCode = code.trim().toUpperCase();
     if (!cleanCode) return;
+    if (hasDirectSeat === false) {
+      showHistoryDialog.value = false;
+      openInviteRoom(cleanCode);
+      return;
+    }
     onlineError.value = null;
     roomHistoryError.value = null;
     onlineBusy.value = true;
+    pendingHistoryRejoinCode = cleanCode;
     try {
       await wsClient.send({
         type: 'room:rejoin',
         code: cleanCode,
       });
     } catch (err) {
+      pendingHistoryRejoinCode = null;
       onlineBusy.value = false;
       const message =
         err instanceof Error ? err.message : 'Не удалось вернуться в комнату.';
@@ -1608,7 +1763,7 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     gameState.value.config.humanCount = Math.max(1, humanCount);
     gameState.value.config.mode =
       humanCount > 1 ? GameMode.HOTSEAT : GameMode.SKIRMISH;
-    boardVersion.value++;
+    bumpBoardVersion();
 
     const active = getActiveFaction(gameState.value);
     if (active === factionId && !isHuman && gameState.value.winner === null) {
@@ -1794,6 +1949,7 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     if (isOnlineMode.value) {
       wsClient.sendRaw({type: 'room:leave'});
     }
+    clearRoomHashFromUrl();
     wsClient.clearSession();
     wsClient.disconnect();
     resetOnlineStateLocally();
@@ -2018,7 +2174,76 @@ export const useGameStore = defineStore('antiyoyGame', () => {
 
   function clearSelection(): void {
     selectedUnitKey.value = null;
+    pendingCatapultShot.value = null;
     activeTool.value = null;
+  }
+
+  function selectCatapultAmmo(ammo: CatapultAmmoType): void {
+    const cat = selectedCatapultCell.value;
+    if (!cat || !isAmmoAllowedForEntity(cat.entity, ammo)) return;
+    selectedCatapultAmmo.value = ammo;
+    pendingCatapultShot.value = null;
+    soundService.playSelect();
+    const range = getCatapultAmmoRange(cat.entity, ammo);
+    emitAreaPulse(cat.key, range.max, 'catapult', range.min);
+  }
+
+  function cancelPendingCatapultShot(): void {
+    if (!pendingCatapultShot.value) return;
+    pendingCatapultShot.value = null;
+    soundService.playSelect();
+  }
+
+  function confirmPendingCatapultShot(): void {
+    const pending = pendingCatapultShot.value;
+    if (!isHumanTurn.value || !pending) return;
+
+    const {catapultKey, targetKey, ammoType} = pending;
+    const catCell = gameState.value.cells[catapultKey];
+    const prov = catCell?.provinceId
+      ? gameState.value.provinces[catCell.provinceId]
+      : null;
+    const cost = getCatapultAmmoCost(ammoType);
+    if (!prov || prov.money < cost) {
+      showToast(
+        `Недостаточно золота для выстрела: нужно ${cost}, в казне ${prov?.money ?? 0}.`,
+      );
+      pendingCatapultShot.value = null;
+      return;
+    }
+
+    if (isOnlineMode.value) {
+      wsClient.sendRaw({
+        type: 'game:action',
+        action: {
+          kind: 'CATAPULT_FIRE',
+          catapultKey,
+          targetKey,
+          ammoType,
+        },
+      });
+      pendingCatapultShot.value = null;
+      selectedUnitKey.value = null;
+      activeTool.value = null;
+      return;
+    }
+
+    pushUndoSnapshot();
+    const events = executeCatapultFire(
+      gameState.value,
+      catapultKey,
+      targetKey,
+      ammoType,
+    );
+    if (events.length > 0) {
+      pendingCatapultShot.value = null;
+      selectedUnitKey.value = null;
+      activeTool.value = null;
+      commitEvents(events);
+    } else {
+      undoStack.value.pop();
+      pendingCatapultShot.value = null;
+    }
   }
 
   function handleHexClick(key: HexKey): void {
@@ -2255,8 +2480,7 @@ export const useGameStore = defineStore('antiyoyGame', () => {
         gameState.value.config.diplomacyEnabled &&
         cell.faction !== FactionId.NEUTRAL &&
         cell.faction !== viewerFactionId.value &&
-        getRelation(gameState.value, viewerFactionId.value, cell.faction) !==
-          DiplomaticRelation.WAR
+        !canAttackFaction(gameState.value, viewerFactionId.value, cell.faction)
       ) {
         const enemyName =
           gameState.value.factions[cell.faction]?.name ??
@@ -2270,31 +2494,27 @@ export const useGameStore = defineStore('antiyoyGame', () => {
       return;
     }
 
-    // 5. Firing selected Catapult at enemy target
+    // 5. Staging a Catapult / Trebuchet shot for confirmation (preview blast zone first!)
     if (selectedUnitKey.value && catapultTargetSet.value.has(key)) {
-      if (isOnlineMode.value) {
-        wsClient.sendRaw({
-          type: 'game:action',
-          action: {
-            kind: 'CATAPULT_FIRE',
-            catapultKey: selectedUnitKey.value,
-            targetKey: key,
-          },
-        });
-        selectedUnitKey.value = null;
-        activeTool.value = null;
-        return;
-      }
-      pushUndoSnapshot();
-      const events = executeCatapultFire(
-        gameState.value,
-        selectedUnitKey.value,
-        key,
-      );
-      if (events.length > 0) {
-        selectedUnitKey.value = null;
-        activeTool.value = null;
-        commitEvents(events);
+      pendingCatapultShot.value = {
+        catapultKey: selectedUnitKey.value,
+        targetKey: key,
+        ammoType: selectedCatapultAmmo.value,
+      };
+      soundService.playSelect();
+      return;
+    }
+
+    // 5b. Helpful toast if selected Catapult/Trebuchet lacks gold for chosen ammo
+    if (selectedCatapultCell.value && cell.faction !== viewerFactionId.value) {
+      const prov = selectedCatapultCell.value.provinceId
+        ? gameState.value.provinces[selectedCatapultCell.value.provinceId]
+        : null;
+      const ammoCost = getCatapultAmmoCost(selectedCatapultAmmo.value);
+      if (prov && prov.money < ammoCost) {
+        showToast(
+          `Недостаточно золота для выстрела: нужно ${ammoCost}, в казне ${prov.money}.`,
+        );
         return;
       }
     }
@@ -2338,8 +2558,7 @@ export const useGameStore = defineStore('antiyoyGame', () => {
       gameState.value.config.diplomacyEnabled &&
       cell.faction !== FactionId.NEUTRAL &&
       cell.faction !== viewerFactionId.value &&
-      getRelation(gameState.value, viewerFactionId.value, cell.faction) !==
-        DiplomaticRelation.WAR
+      !canAttackFaction(gameState.value, viewerFactionId.value, cell.faction)
     ) {
       const enemyName =
         gameState.value.factions[cell.faction]?.name ??
@@ -2356,8 +2575,17 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     if (cell.faction === viewerFactionId.value && cell.provinceId) {
       selectedProvinceId.value = cell.provinceId;
       activeTool.value = null;
+      pendingCatapultShot.value = null;
       if (isUnit(cell.entity) && !cell.unitMoved) {
-        selectedUnitKey.value = selectedUnitKey.value === key ? null : key;
+        const nextKey = selectedUnitKey.value === key ? null : key;
+        selectedUnitKey.value = nextKey;
+        if (
+          nextKey &&
+          isCatapult(cell.entity) &&
+          !isAmmoAllowedForEntity(cell.entity, selectedCatapultAmmo.value)
+        ) {
+          selectedCatapultAmmo.value = CatapultAmmoType.STONE;
+        }
       } else {
         selectedUnitKey.value = null;
       }
@@ -2697,9 +2925,41 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     void processMenuDemoAiTurns();
   }
 
+  function areEventsVisibleToViewer(
+    events: readonly GameEvent[],
+    visible: ReadonlySet<HexKey> | null,
+  ): boolean {
+    if (visible === null) return true;
+    for (const ev of events) {
+      if (
+        ev.type === GameEventType.GAME_WON ||
+        ev.type === GameEventType.DIPLOMACY_UPDATED ||
+        ev.type === GameEventType.FLARE_LAUNCHED
+      ) {
+        return true;
+      }
+      if (ev.toKey && visible.has(ev.toKey)) return true;
+      if (ev.fromKey && visible.has(ev.fromKey)) return true;
+    }
+    return false;
+  }
+
+  function hasStrategicChange(events: readonly GameEvent[]): boolean {
+    for (const ev of events) {
+      if (
+        ev.type === GameEventType.HEX_CAPTURED ||
+        ev.type === GameEventType.PROVINCE_BANKRUPT ||
+        ev.type === GameEventType.GAME_WON
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   async function processMenuDemoAiTurns(): Promise<void> {
     const token = ++aiRunToken;
-    await delay(450);
+    await delay(420);
 
     while (token === aiRunToken && showMainMenu.value) {
       if (gameState.value.winner !== null) {
@@ -2712,7 +2972,7 @@ export const useGameStore = defineStore('antiyoyGame', () => {
         );
         mapResetVersion.value++;
         boardVersion.value++;
-        await delay(450);
+        await delay(420);
         continue;
       }
 
@@ -2721,6 +2981,7 @@ export const useGameStore = defineStore('antiyoyGame', () => {
         break;
       }
 
+      let worldPower = evaluateWorldPower(gameState.value);
       let safetySteps = 0;
       while (
         token === aiRunToken &&
@@ -2728,12 +2989,15 @@ export const useGameStore = defineStore('antiyoyGame', () => {
         safetySteps < 28
       ) {
         safetySteps++;
-        const step = runSingleAiStep(gameState.value);
+        const step = runSingleAiStep(gameState.value, worldPower);
         if (!step.performed) break;
+        if (safetySteps % 4 === 0 || hasStrategicChange(step.events)) {
+          worldPower = evaluateWorldPower(gameState.value);
+        }
         latestEvents.value = step.events;
-        boardVersion.value++;
+        bumpBoardVersion();
         if (gameState.value.winner !== null) break;
-        await delay(220);
+        await delay(200);
       }
 
       if (token !== aiRunToken || !showMainMenu.value) return;
@@ -2741,8 +3005,8 @@ export const useGameStore = defineStore('antiyoyGame', () => {
 
       const turnEvents = advanceTurn(gameState.value);
       latestEvents.value = turnEvents;
-      boardVersion.value++;
-      await delay(180);
+      bumpBoardVersion();
+      await delay(160);
     }
   }
 
@@ -2758,31 +3022,74 @@ export const useGameStore = defineStore('antiyoyGame', () => {
       const dipEvents = runAiDiplomacyTurn(gameState.value, aiFaction);
       if (dipEvents.length > 0) {
         latestEvents.value = dipEvents;
-        boardVersion.value++;
+        bumpBoardVersion();
         triggerEventSounds(dipEvents);
+        await delay(110);
+      } else {
+        await delay(40);
       }
-
-      await delay(220);
       if (token !== aiRunToken) return;
 
+      let worldPower = evaluateWorldPower(gameState.value);
+      let visibleSnapshot = visibleHexSet.value;
+      const pendingHiddenEvents: GameEvent[] = [];
+      let hiddenStepsSinceYield = 0;
       let safetySteps = 0;
+
       while (token === aiRunToken && safetySteps < 28) {
         safetySteps++;
-        const step = runSingleAiStep(gameState.value);
+        const step = runSingleAiStep(gameState.value, worldPower);
         if (!step.performed) break;
-        latestEvents.value = step.events;
-        boardVersion.value++;
-        triggerEventSounds(step.events);
-        if (gameState.value.winner !== null) break;
-        await delay(175);
+
+        const strategicChange = hasStrategicChange(step.events);
+        if (safetySteps % 4 === 0 || strategicChange) {
+          worldPower = evaluateWorldPower(gameState.value);
+        }
+
+        const isVisibleStep = areEventsVisibleToViewer(
+          step.events,
+          visibleSnapshot,
+        );
+
+        if (isVisibleStep || gameState.value.winner !== null) {
+          const mergedEvents =
+            pendingHiddenEvents.length > 0
+              ? [...pendingHiddenEvents, ...step.events]
+              : step.events;
+          pendingHiddenEvents.length = 0;
+          hiddenStepsSinceYield = 0;
+
+          latestEvents.value = mergedEvents;
+          bumpBoardVersion();
+          triggerEventSounds(step.events);
+          visibleSnapshot = visibleHexSet.value;
+          if (gameState.value.winner !== null) break;
+          await delay(105);
+        } else {
+          pendingHiddenEvents.push(...step.events);
+          hiddenStepsSinceYield++;
+          if (hiddenStepsSinceYield >= 6) {
+            hiddenStepsSinceYield = 0;
+            await delay(0);
+          }
+        }
       }
 
       if (token !== aiRunToken) return;
-      if (gameState.value.winner !== null) break;
+      if (gameState.value.winner !== null) {
+        if (pendingHiddenEvents.length > 0) {
+          latestEvents.value = pendingHiddenEvents;
+          bumpBoardVersion();
+        }
+        break;
+      }
 
       const turnEvents = advanceTurn(gameState.value);
-      latestEvents.value = turnEvents;
-      boardVersion.value++;
+      latestEvents.value =
+        pendingHiddenEvents.length > 0
+          ? [...pendingHiddenEvents, ...turnEvents]
+          : turnEvents;
+      bumpBoardVersion();
     }
 
     if (token === aiRunToken) {
@@ -2817,7 +3124,7 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     turnRemainingSeconds.value = turnTimeLimitSeconds.value;
     const events = advanceTurn(gameState.value);
     latestEvents.value = events;
-    boardVersion.value++;
+    bumpBoardVersion();
     soundService.playTurnEnd();
 
     if (gameState.value.winner !== null) {
@@ -2832,6 +3139,59 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     } else {
       void processAiTurnsIfNeeded();
     }
+  }
+
+  function transferMoneyBetweenProvinces(
+    fromProvinceId: string,
+    toProvinceId: string,
+    rawAmount: number,
+  ): boolean {
+    if (!isHumanTurn.value) return false;
+    if (fromProvinceId === toProvinceId) return false;
+    const amount = Math.floor(rawAmount);
+    if (!Number.isFinite(amount) || amount <= 0) return false;
+
+    const fromProv = gameState.value.provinces[fromProvinceId];
+    const toProv = gameState.value.provinces[toProvinceId];
+    if (
+      !fromProv ||
+      !toProv ||
+      fromProv.faction !== viewerFactionId.value ||
+      toProv.faction !== viewerFactionId.value ||
+      amount > fromProv.money
+    ) {
+      return false;
+    }
+
+    if (isOnlineMode.value) {
+      wsClient.sendRaw({
+        type: 'game:action',
+        action: {
+          kind: 'TRANSFER_PROVINCE_MONEY',
+          fromProvinceId,
+          toProvinceId,
+          amount,
+        },
+      });
+      soundService.playCoin();
+      return true;
+    }
+
+    pushUndoSnapshot();
+    const events = executeTransferProvinceMoney(
+      gameState.value,
+      fromProvinceId,
+      toProvinceId,
+      amount,
+    );
+    if (events.length === 0) {
+      undoStack.value.pop();
+      return false;
+    }
+    commitEvents(events);
+    soundService.playCoin();
+    showToast(`Переведено ${amount} золота между провинциями.`);
+    return true;
   }
 
   function setCameraMode(mode: CameraMode): void {
@@ -2854,8 +3214,12 @@ export const useGameStore = defineStore('antiyoyGame', () => {
   }
 
   function syncCameraTelemetry(zoom: number, tiltFactor: number): void {
-    cameraZoom.value = zoom;
-    cameraTiltFactor.value = tiltFactor;
+    if (Math.abs(cameraZoom.value - zoom) > 0.002) {
+      cameraZoom.value = zoom;
+    }
+    if (Math.abs(cameraTiltFactor.value - tiltFactor) > 0.002) {
+      cameraTiltFactor.value = tiltFactor;
+    }
   }
 
   function toggleSound(): void {
@@ -2867,6 +3231,7 @@ export const useGameStore = defineStore('antiyoyGame', () => {
   }
 
   function setHoveredHex(key: HexKey | null): void {
+    if (hoveredHexKey.value === key) return;
     hoveredHexKey.value = key;
   }
 
@@ -2875,6 +3240,8 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     gameState,
     selectedProvinceId,
     selectedUnitKey,
+    selectedCatapultAmmo,
+    pendingCatapultShot,
     activeTool,
     hoveredHexKey,
     toastMessage,
@@ -2891,6 +3258,7 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     showMainMenu,
     showNewGameDialog,
     newGameDialogInitialTab,
+    pendingInviteRoomCode,
     showPauseDialog,
     showRulesDialog,
     showDiplomacyDialog,
@@ -2961,7 +3329,11 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     viewerActiveSubsidies,
     activeFactionProvinces,
     reachableHexMap,
+    selectedCatapultCell,
     catapultTargetSet,
+    pendingCatapultBlastSet,
+    pendingCatapultTargetKey,
+    pendingCatapultHitCount,
     buildableHexSet,
     hoveredTradingPostPreviewSet,
     demolishHexSet,
@@ -3004,6 +3376,8 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     exitCurrentMatch,
     sendChatMessage,
     openNewGameMenu,
+    openInviteRoom,
+    clearPendingInviteRoomCode,
     startNewGame,
     selectTool,
     startLandPicker,
@@ -3012,6 +3386,9 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     finishLandPicker,
     cancelLandPicker,
     clearSelection,
+    selectCatapultAmmo,
+    cancelPendingCatapultShot,
+    confirmPendingCatapultShot,
     handleHexClick,
     declareWarOn,
     proposePeaceTo,
@@ -3027,6 +3404,7 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     sendNoteTo,
     respondToMessage,
     selectNextReadyUnit,
+    transferMoneyBetweenProvinces,
     undoLastAction,
     endTurn,
     setCameraMode,

@@ -4,6 +4,7 @@ import {
   Check,
   Copy,
   Crown,
+  Link2,
   Loader2,
   Lock,
   LogOut,
@@ -14,13 +15,16 @@ import {
 } from 'lucide-vue-next';
 import {FACTION_PALETTES} from '@/domain/game/rules';
 import {MapSize} from '@/domain/game/types';
+import {buildRoomInviteUrl} from '@/infrastructure/multiplayer/wsClient';
 import {useGameStore} from '@/application/stores/useGameStore';
 import {Button} from '@/components/ui/button';
 
 const store = useGameStore();
 const copied = ref(false);
+const copiedLink = ref(false);
 const confirmDisband = ref(false);
 let copyTimer = 0;
+let copyLinkTimer = 0;
 
 const MAP_SIZE_LABELS: Record<MapSize, string> = {
   [MapSize.SMALL]: 'Малая',
@@ -47,13 +51,12 @@ const remainingSlots = computed(() =>
   Math.max(0, totalHumans.value - activePlayers.value.length),
 );
 
-async function copyRoomCode(): Promise<void> {
-  if (!store.roomCode) return;
+async function copyToClipboard(text: string): Promise<void> {
   try {
-    await navigator.clipboard.writeText(store.roomCode);
+    await navigator.clipboard.writeText(text);
   } catch {
     const textarea = document.createElement('textarea');
-    textarea.value = store.roomCode;
+    textarea.value = text;
     textarea.style.position = 'fixed';
     textarea.style.opacity = '0';
     document.body.appendChild(textarea);
@@ -61,10 +64,25 @@ async function copyRoomCode(): Promise<void> {
     document.execCommand('copy');
     document.body.removeChild(textarea);
   }
+}
+
+async function copyRoomCode(): Promise<void> {
+  if (!store.roomCode) return;
+  await copyToClipboard(store.roomCode);
   copied.value = true;
   window.clearTimeout(copyTimer);
   copyTimer = window.setTimeout(() => {
     copied.value = false;
+  }, 1800);
+}
+
+async function copyInviteLink(): Promise<void> {
+  if (!store.roomCode) return;
+  await copyToClipboard(buildRoomInviteUrl(store.roomCode));
+  copiedLink.value = true;
+  window.clearTimeout(copyLinkTimer);
+  copyLinkTimer = window.setTimeout(() => {
+    copiedLink.value = false;
   }, 1800);
 }
 </script>
@@ -109,21 +127,33 @@ async function copyRoomCode(): Promise<void> {
           </span>
         </div>
 
-        <div class="flex items-center gap-2">
+        <div class="flex items-center gap-1.5">
           <code
-            class="flex-1 rounded-md border border-border bg-background px-3 py-2 text-center font-mono text-xl font-black tracking-[0.22em] text-primary select-all"
+            class="flex-1 rounded-md border border-border bg-background px-2.5 py-2 text-center font-mono text-lg sm:text-xl font-black tracking-[0.2em] text-primary select-all"
           >
             {{ store.roomCode }}
           </code>
           <Button
             variant="secondary"
             size="sm"
-            class="h-11 px-3 shrink-0"
+            class="h-11 px-2.5 shrink-0 gap-1"
+            title="Копировать код комнаты"
             @click="copyRoomCode"
           >
             <Check v-if="copied" class="size-4 text-emerald-400" />
             <Copy v-else class="size-4" />
             <span class="text-xs">{{ copied ? 'Готово' : 'Код' }}</span>
+          </Button>
+          <Button
+            variant="default"
+            size="sm"
+            class="h-11 px-2.5 shrink-0 gap-1"
+            title="Копировать ссылку-приглашение"
+            @click="copyInviteLink"
+          >
+            <Check v-if="copiedLink" class="size-4" />
+            <Link2 v-else class="size-4" />
+            <span class="text-xs">{{ copiedLink ? 'Готово' : 'Ссылка' }}</span>
           </Button>
         </div>
       </div>

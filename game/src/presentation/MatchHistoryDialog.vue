@@ -76,10 +76,19 @@ function formatRelativeTime(timestampMs: number): string {
       <div
         class="flex items-center justify-between gap-2 rounded-lg border border-border bg-secondary/40 px-3 py-2 text-xs"
       >
-        <div class="flex items-center gap-2 text-muted-foreground min-w-0">
-          <History class="size-3.5 shrink-0 text-primary" />
+        <div class="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-muted-foreground min-w-0">
+          <span class="inline-flex items-center gap-1.5">
+            <History class="size-3.5 shrink-0 text-primary" />
+            <span>
+              Активных:
+              <strong class="font-mono text-foreground tabular-nums">
+                {{ store.roomHistory.length }}
+              </strong>
+            </span>
+          </span>
+          <span class="text-border">·</span>
           <span class="truncate">
-            Создано комнат:
+            Моих:
             <strong class="font-mono text-foreground tabular-nums">
               {{ store.roomHistoryCreatedCount }}/{{
                 store.roomHistoryMaxCreated
@@ -161,6 +170,14 @@ function formatRelativeTime(timestampMs: number): string {
                 <Crown class="size-2.5" />
                 Моя
               </span>
+              <span
+                v-else
+                class="inline-flex items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-300"
+                title="Вы присоединялись к этой комнате"
+              >
+                <Users class="size-2.5" />
+                Участник
+              </span>
             </div>
 
             <div
@@ -198,10 +215,10 @@ function formatRelativeTime(timestampMs: number): string {
             size="sm"
             class="h-8 shrink-0 gap-1.5 px-3 text-xs font-semibold"
             :disabled="!item.canRejoin || store.onlineBusy"
-            @click="store.rejoinRoomFromHistory(item.code)"
+            @click="store.rejoinRoomFromHistory(item.code, item.hasDirectSeat)"
           >
             <LogIn class="size-3.5" />
-            <span>Вернуться</span>
+            <span>{{ item.hasDirectSeat === false ? 'Войти' : 'Вернуться' }}</span>
           </Button>
         </div>
       </div>

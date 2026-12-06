@@ -1,23 +1,29 @@
 import {
   getNeighborKeys,
   hexDistance,
+  hexKey,
   type HexKey,
 } from '@/domain/hex/hexCoordinates';
 import {
   canAttackFaction,
-  CATAPULT_MIN_RANGE,
-  CATAPULT_MOVE_STEPS,
-  CATAPULT_RANGE,
+  CATAPULT_AMMO_META,
   computeVisibleHexes,
   countEntityTypeInProvince,
   countTradingPostAdjacentFarms,
   FARM_INCOME,
   findBestTradingPostFootprint,
+  FIRE_ZONE_TICK_DAMAGE,
   FLARE_COST,
   FLARE_DURATION_TURNS,
   FLARE_RADIUS,
   getActiveSubsidiesForFaction,
+  getCatapultAmmoBlastRadius,
+  getCatapultAmmoCost,
+  getCatapultAmmoRange,
+  getCatapultMoveSteps,
+  getCatapultTownGoldLoss,
   getDemolishRefund,
+  getEffectiveCatapultAmmoDamage,
   getEffectiveUnitStrength,
   getEntityUpkeep,
   getHexProtection,
@@ -26,10 +32,15 @@ import {
   getSubsidyProvinceId,
   getTradingPostClusterAt,
   getTreeSpawnMultiplier,
+  getUnitByStrength,
+  getUnitStrength,
   HEX_BASE_INCOME,
+  isAmmoAllowedForEntity,
+  isBuilding,
   isCatapult,
   isDemolishable,
   isHexInRegeneratorRadius,
+  isProtectedCountryCell,
   isTree,
   isUnit,
   MAX_UNIT_MOVE_STEPS,
@@ -43,11 +54,13 @@ import {
   TREE_CHOP_BONUS,
 } from '@/domain/game/rules';
 import {
+  CatapultAmmoType,
   EntityType,
   FactionId,
   GameEventType,
   type GameEvent,
   type GameState,
+  type HexCell,
   type Province,
   type PurchasableEntity,
 } from '@/domain/game/types';
@@ -62,8 +75,12 @@ import {
 } from '@/domain/game/diplomacyService';
 
 export function cloneGameState(state: GameState): GameState {
-  // GameState is strictly JSON-serializable; JSON round-trip safely clones Vue 3 reactive Proxies
-  return JSON.parse(JSON.stringify(state)) as GameState;
+  // Fast native structuredClone for raw objects (shallowRef); fallback to JSON for Proxy inputs
+  try {
+    return structuredClone(state);
+  } catch {
+    return JSON.parse(JSON.stringify(state)) as GameState;
+  }
 }
 
 export function getActiveFaction(state: GameState): FactionId {
@@ -207,13 +224,20 @@ export function reconcileProvinces(
   const newComponents: Array<{faction: FactionId; keys: HexKey[]}> = [];
 
   for (const cell of Object.values(state.cells)) {
-    if (cell.faction === FactionId.NEUTRAL || visited.has(cell.key)) continue;
+    if (
+      cell.faction === FactionId.NEUTRAL ||
+      state.factions[cell.faction]?.isEliminated ||
+      visited.has(cell.key)
+    ) {
+      continue;
+    }
     const queue: HexKey[] = [cell.key];
     const comp: HexKey[] = [];
     visited.add(cell.key);
 
-    while (queue.length > 0) {
-      const currKey = queue.shift()!;
+    let qHead = 0;
+    while (qHead < queue.length) {
+      const currKey = queue[qHead++];
       comp.push(currKey);
       for (const nKey of getNeighborKeys(currKey)) {
         const neighbor = state.cells[nKey];
@@ -431,15 +455,21 @@ export function computeReachableHexes(
     fromKey,
   );
   const catapultMode = isCatapult(startCell.entity);
-  const maxSteps = catapultMode ? CATAPULT_MOVE_STEPS : MAX_UNIT_MOVE_STEPS;
+  const maxSteps = catapultMode
+    ? getCatapultMoveSteps(startCell.entity)
+    : MAX_UNIT_MOVE_STEPS;
+  if (maxSteps <= 0) {
+    return result;
+  }
 
   const queue: Array<{key: HexKey; steps: number; path: HexKey[]}> = [
     {key: fromKey, steps: 0, path: [fromKey]},
   ];
   const visitedDist = new Map<HexKey, number>([[fromKey, 0]]);
 
-  while (queue.length > 0) {
-    const {key, steps, path} = queue.shift()!;
+  let qHead = 0;
+  while (qHead < queue.length) {
+    const {key, steps, path} = queue[qHead++];
     if (steps >= maxSteps) continue;
 
     for (const nKey of getNeighborKeys(key)) {
@@ -483,13 +513,82 @@ export function computeReachableHexes(
 }
 
 /**
- * Computes valid bombardment targets for a selected ready Catapult (range 1..3).
+ * Computes valid bombardment targets for a selected ready Catapult or Heavy Catapult.
  * Targets must be visible (if Fog of War is enabled), belong to a hostile faction at WAR,
  * and contain a destructible building, unit, or Town Hall.
  */
+/**
+ * Returns all existing map hex keys within `radius` (inclusive) of `centerKey`.
+ */
+export function getHexKeysInRadius(
+  state: GameState,
+  centerKey: HexKey,
+  radius: number,
+): HexKey[] {
+  const center = state.cells[centerKey];
+  if (!center) return [];
+  if (radius <= 0) return [centerKey];
+  const keys: HexKey[] = [];
+  for (let dq = -radius; dq <= radius; dq++) {
+    const rMin = Math.max(-radius, -dq - radius);
+    const rMax = Math.min(radius, -dq + radius);
+    for (let dr = rMin; dr <= rMax; dr++) {
+      const k = hexKey(center.q + dq, center.r + dr);
+      if (state.cells[k]) {
+        keys.push(k);
+      }
+    }
+  }
+  return keys;
+}
+
+/**
+ * Returns true if a siege projectile or fire zone owned by `attackerFaction`
+ * can deal damage or clear trees on `cell`.
+ * - Friendly and diplomatic-neutral countries are strictly protected (no damage, no tree clearing).
+ * - Own structures and units are strictly immune (only own trees may be cleared).
+ * - Unclaimed wild tiles and eliminated lands only allow clearing trees.
+ */
+export function isSiegeDamageableCell(
+  state: GameState,
+  attackerFaction: FactionId,
+  cell: HexCell,
+  ammoType: CatapultAmmoType,
+): boolean {
+  if (isProtectedCountryCell(state, attackerFaction, cell)) {
+    return false;
+  }
+
+  // Own territory: never damage own buildings or units; only clear trees
+  if (cell.faction === attackerFaction) {
+    return isTree(cell.entity);
+  }
+
+  // Unclaimed wild tiles or eliminated countries: only clear trees
+  if (
+    cell.faction === FactionId.NEUTRAL ||
+    state.factions[cell.faction]?.isEliminated
+  ) {
+    return isTree(cell.entity);
+  }
+
+  // Living enemy country at WAR
+  if (cell.entity === EntityType.NONE || cell.entity === EntityType.GRAVE) {
+    return false;
+  }
+  if (
+    ammoType === CatapultAmmoType.ARROWS &&
+    cell.entity === EntityType.STRONG_TOWER
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function computeCatapultTargets(
   state: GameState,
   fromKey: HexKey,
+  ammoType: CatapultAmmoType = CatapultAmmoType.STONE,
 ): Set<HexKey> {
   const targets = new Set<HexKey>();
   const origin = state.cells[fromKey];
@@ -501,108 +600,282 @@ export function computeCatapultTargets(
   ) {
     return targets;
   }
+  if (!isAmmoAllowedForEntity(origin.entity, ammoType)) {
+    return targets;
+  }
+  const prov = state.provinces[origin.provinceId];
+  if (!prov || prov.money < getCatapultAmmoCost(ammoType)) {
+    return targets;
+  }
 
+  const {min, max} = getCatapultAmmoRange(origin.entity, ammoType);
+  const blastRadius = getCatapultAmmoBlastRadius(ammoType);
   const visible = computeVisibleHexes(state, origin.faction);
 
   for (const cell of Object.values(state.cells)) {
     if (cell.key === fromKey) continue;
     const dist = hexDistance(origin, cell);
-    if (dist < CATAPULT_MIN_RANGE || dist > CATAPULT_RANGE) continue;
+    if (dist < min || dist > max) continue;
     if (!visible.has(cell.key)) continue;
 
-    // Can bombard hostile factions at war (or clear trees on neutral/enemy hexes)
-    const isHostileFaction =
-      cell.faction !== origin.faction &&
-      cell.faction !== FactionId.NEUTRAL &&
-      canAttackFaction(state, origin.faction, cell.faction);
-
-    if (
-      isHostileFaction &&
-      cell.entity !== EntityType.NONE &&
-      cell.entity !== EntityType.GRAVE
-    ) {
-      targets.add(cell.key);
+    // Never allow targeting friendly or diplomatic-neutral countries
+    if (isProtectedCountryCell(state, origin.faction, cell)) {
+      continue;
     }
+
+    // For single-hex shots, prevent aiming directly at own buildings or units
+    if (
+      blastRadius <= 0 &&
+      cell.faction === origin.faction &&
+      (isBuilding(cell.entity) || isUnit(cell.entity))
+    ) {
+      continue;
+    }
+
+    targets.add(cell.key);
   }
 
   return targets;
 }
 
-/**
- * Executes a Catapult boulder bombardment against a target hex.
- */
-export function executeCatapultFire(
+function applySiegeDamageToCell(
   state: GameState,
-  fromKey: HexKey,
-  targetKey: HexKey,
-): GameEvent[] {
-  const events: GameEvent[] = [];
-  const activeFaction = getActiveFaction(state);
-  const origin = state.cells[fromKey];
-  const target = state.cells[targetKey];
-  if (!origin || !target || origin.faction !== activeFaction) return events;
+  target: HexCell,
+  dmg: number,
+  attackerFaction: FactionId,
+  firingEntity: EntityType,
+  fromKey: HexKey | null,
+  ammoType: CatapultAmmoType,
+  prefix: string,
+): {damaged: boolean; isTreeCleared: boolean; affectedKeys: HexKey[]; note: string} {
+  if (!isSiegeDamageableCell(state, attackerFaction, target, ammoType)) {
+    return {damaged: false, isTreeCleared: false, affectedKeys: [], note: ''};
+  }
 
-  const validTargets = computeCatapultTargets(state, fromKey);
-  if (!validTargets.has(targetKey)) return events;
+  const affectedKeys: HexKey[] = [target.key];
+  let impactNote = `${prefix}Попадание!`;
 
-  origin.unitMoved = true;
-  state.stats.catapultShots++;
-
-  let impactNote = 'Попадание!';
   switch (target.entity) {
+    case EntityType.PINE:
+    case EntityType.PALM:
+      target.entity = EntityType.NONE;
+      state.stats.treesChopped++;
+      impactNote = 'Дерево снесено!';
+      return {
+        damaged: true,
+        isTreeCleared: true,
+        affectedKeys,
+        note: impactNote,
+      };
     case EntityType.STRONG_TOWER:
-      target.entity = EntityType.TOWER;
-      impactNote = 'Цитадель повреждена!';
+      if (dmg >= 2) {
+        target.entity = EntityType.NONE;
+        impactNote = `${prefix}Цитадель разрушена!`;
+      } else {
+        target.entity = EntityType.TOWER;
+        impactNote = `${prefix}Цитадель повреждена!`;
+      }
       break;
     case EntityType.TRADING_POST: {
-      const cluster = getTradingPostClusterAt(state, targetKey);
+      const cluster = getTradingPostClusterAt(state, target.key);
       if (cluster) {
+        for (const ck of cluster.hexKeys) {
+          if (!affectedKeys.includes(ck)) affectedKeys.push(ck);
+        }
         dismantleTradingPostCluster(state, cluster.id, true);
       } else {
         target.entity = EntityType.NONE;
       }
-      impactNote = 'Торговый посад разрушен!';
+      impactNote = `${prefix}Торговый посад разрушен!`;
       break;
     }
     case EntityType.TOWER:
     case EntityType.FARM:
     case EntityType.BEACON:
-    case EntityType.PINE:
-    case EntityType.PALM:
       target.entity = EntityType.NONE;
-      impactNote = 'Укрепление разрушено!';
+      impactNote = `${prefix}Укрепление разрушено!`;
       break;
-    case EntityType.KNIGHT:
-      target.entity = EntityType.BARON;
-      impactNote = 'Рыцарь ослаблен!';
+    case EntityType.HEAVY_CATAPULT:
+      if (dmg >= 2) {
+        target.entity = EntityType.GRAVE;
+        target.unitMoved = false;
+        impactNote = `${prefix}Требушет уничтожен!`;
+      } else {
+        target.entity = EntityType.CATAPULT;
+        impactNote = `${prefix}Требушет повреждён!`;
+      }
       break;
-    case EntityType.BARON:
-      target.entity = EntityType.SPEARMAN;
-      impactNote = 'Барон ослаблен!';
-      break;
-    case EntityType.SPEARMAN:
-      target.entity = EntityType.PEASANT;
-      impactNote = 'Копейщик ослаблен!';
-      break;
-    case EntityType.PEASANT:
     case EntityType.CATAPULT:
       target.entity = EntityType.GRAVE;
       target.unitMoved = false;
-      impactNote = 'Отряд уничтожен!';
+      impactNote = `${prefix}Катапульта уничтожена!`;
       break;
+    case EntityType.KNIGHT:
+    case EntityType.BARON:
+    case EntityType.SPEARMAN:
+    case EntityType.PEASANT: {
+      const nextStrength = getUnitStrength(target.entity) - dmg;
+      if (nextStrength <= 0) {
+        target.entity = EntityType.GRAVE;
+        target.unitMoved = false;
+        impactNote = `${prefix}Отряд уничтожен!`;
+      } else {
+        target.entity = getUnitByStrength(nextStrength) ?? EntityType.PEASANT;
+        impactNote = `${prefix}Отряд ослаблен (−${dmg})!`;
+      }
+      break;
+    }
     case EntityType.TOWN: {
       const targetProv = target.provinceId
         ? state.provinces[target.provinceId]
         : null;
       if (targetProv) {
-        const loss = Math.min(targetProv.money, 8);
+        const loss = Math.min(
+          targetProv.money,
+          getCatapultTownGoldLoss(
+            state,
+            attackerFaction,
+            firingEntity,
+            fromKey ?? target.key,
+            ammoType,
+          ),
+        );
         targetProv.money -= loss;
-        impactNote = loss > 0 ? `Столица: -${loss} зол.` : 'Обстрел столицы!';
+        impactNote =
+          loss > 0
+            ? `${prefix}Столица: −${loss} зол.`
+            : `${prefix}Обстрел столицы!`;
       }
       break;
     }
     default:
-      break;
+      return {damaged: false, isTreeCleared: false, affectedKeys: [], note: ''};
+  }
+
+  return {damaged: true, isTreeCleared: false, affectedKeys, note: impactNote};
+}
+
+/**
+ * Executes a Catapult or Heavy Catapult bombardment against a target hex using
+ * the chosen ammo type (STONE, ARROWS, or FIRE). Each shot costs treasury gold.
+ */
+export function executeCatapultFire(
+  state: GameState,
+  fromKey: HexKey,
+  targetKey: HexKey,
+  ammoType: CatapultAmmoType = CatapultAmmoType.STONE,
+): GameEvent[] {
+  const events: GameEvent[] = [];
+  const activeFaction = getActiveFaction(state);
+  const origin = state.cells[fromKey];
+  const target = state.cells[targetKey];
+  if (
+    !origin ||
+    !target ||
+    origin.faction !== activeFaction ||
+    !origin.provinceId
+  ) {
+    return events;
+  }
+
+  const province = state.provinces[origin.provinceId];
+  const cost = getCatapultAmmoCost(ammoType);
+  if (!province || province.money < cost) return events;
+
+  const validTargets = computeCatapultTargets(state, fromKey, ammoType);
+  if (!validTargets.has(targetKey)) return events;
+
+  const firingEntity = origin.entity;
+  const dmg = getEffectiveCatapultAmmoDamage(
+    state,
+    activeFaction,
+    firingEntity,
+    fromKey,
+    ammoType,
+  );
+  const boosted =
+    ammoType !== CatapultAmmoType.FIRE &&
+    isHexInRegeneratorRadius(state, activeFaction, fromKey);
+  const prefix = boosted ? '+1! ' : '';
+
+  province.money -= cost;
+  origin.unitMoved = true;
+  state.stats.catapultShots++;
+
+  const blastRadius = getCatapultAmmoBlastRadius(ammoType);
+  const blastKeys = getHexKeysInRadius(state, targetKey, blastRadius);
+  const affectedSet = new Set<HexKey>();
+  let combatHitCount = 0;
+  let treesCleared = 0;
+  let singleNote = 'Пустой гекс';
+
+  for (const k of blastKeys) {
+    const cell = state.cells[k];
+    if (!cell) continue;
+    const res = applySiegeDamageToCell(
+      state,
+      cell,
+      dmg,
+      activeFaction,
+      firingEntity,
+      fromKey,
+      ammoType,
+      prefix,
+    );
+    if (res.damaged) {
+      if (res.isTreeCleared) {
+        treesCleared++;
+        if (combatHitCount === 0) singleNote = res.note;
+      } else {
+        combatHitCount++;
+        singleNote = res.note;
+      }
+      for (const ak of res.affectedKeys) {
+        affectedSet.add(ak);
+      }
+    }
+  }
+
+  if (ammoType === CatapultAmmoType.FIRE) {
+    if (!state.fireZones) state.fireZones = [];
+    if (!state.nextFireZoneId) state.nextFireZoneId = 1;
+    // Tick 1 applied immediately on impact; burns for 2 additional turns (3 ticks total)
+    const remaining = Math.max(
+      1,
+      CATAPULT_AMMO_META[CatapultAmmoType.FIRE].durationTurns - 1,
+    );
+    state.fireZones.push({
+      id: state.nextFireZoneId++,
+      faction: activeFaction,
+      centerKey: targetKey,
+      radius: blastRadius,
+      turnsRemaining: remaining,
+    });
+  }
+
+  let impactNote = singleNote;
+  if (ammoType === CatapultAmmoType.FIRE) {
+    if (combatHitCount > 0) {
+      impactNote = `Огонь! Задето: ${combatHitCount} (3 х.)`;
+    } else if (treesCleared > 0) {
+      impactNote = `Огонь! Деревьев: −${treesCleared} (3 х.)`;
+    } else {
+      impactNote = 'Поджог области (3 х.)';
+    }
+  } else if (blastRadius > 0) {
+    if (combatHitCount > 1) {
+      impactNote = `${prefix}Залп стрел: ${combatHitCount} ц.`;
+    } else if (combatHitCount === 1) {
+      impactNote = singleNote;
+    } else if (treesCleared > 1) {
+      impactNote = `Расчищено деревьев: ${treesCleared}`;
+    } else if (treesCleared === 1) {
+      impactNote = 'Дерево снесено!';
+    } else {
+      impactNote = 'Пустая область';
+    }
+  } else if (combatHitCount === 0 && treesCleared === 0) {
+    impactNote = 'Пустой гекс';
   }
 
   pushEvent(events, state, {
@@ -610,11 +883,59 @@ export function executeCatapultFire(
     faction: activeFaction,
     fromKey,
     toKey: targetKey,
-    entity: EntityType.CATAPULT,
+    entity: firingEntity,
+    ammoType,
+    amount: dmg,
+    path: [...affectedSet],
     note: impactNote,
   });
 
   reconcileProvinces(state);
+  return events;
+}
+
+/**
+ * Transfers treasury gold between two friendly provinces owned by the active faction.
+ */
+export function executeTransferProvinceMoney(
+  state: GameState,
+  fromProvinceId: string,
+  toProvinceId: string,
+  rawAmount: number,
+): GameEvent[] {
+  const events: GameEvent[] = [];
+  const activeFaction = getActiveFaction(state);
+  if (fromProvinceId === toProvinceId) return events;
+
+  const fromProv = state.provinces[fromProvinceId];
+  const toProv = state.provinces[toProvinceId];
+  if (
+    !fromProv ||
+    !toProv ||
+    fromProv.faction !== activeFaction ||
+    toProv.faction !== activeFaction
+  ) {
+    return events;
+  }
+
+  const amount = Math.floor(rawAmount);
+  if (!Number.isFinite(amount) || amount <= 0 || amount > fromProv.money) {
+    return events;
+  }
+
+  fromProv.money -= amount;
+  toProv.money += amount;
+
+  pushEvent(events, state, {
+    type: GameEventType.PROVINCE_MONEY_TRANSFERRED,
+    faction: activeFaction,
+    fromKey: fromProv.townKey,
+    toKey: toProv.townKey,
+    amount,
+    note: `Перевод ${amount} з.`,
+  });
+
+  recalculateFactionSummaries(state);
   return events;
 }
 
@@ -670,6 +991,15 @@ export function computeBuildableHexes(
   ) {
     for (const key of province.hexKeys) {
       if (state.cells[key].entity === EntityType.NONE) {
+        valid.add(key);
+      }
+    }
+    return valid;
+  }
+
+  if (entityType === EntityType.HEAVY_CATAPULT) {
+    for (const key of province.hexKeys) {
+      if (state.cells[key].entity === EntityType.CATAPULT) {
         valid.add(key);
       }
     }
@@ -1089,6 +1419,20 @@ export function executeBuyAndPlace(
       entity: entityType,
       amount: -cost,
     });
+  } else if (entityType === EntityType.HEAVY_CATAPULT) {
+    if (targetCell.entity !== EntityType.CATAPULT) {
+      province.money += cost;
+      return events;
+    }
+    targetCell.entity = EntityType.HEAVY_CATAPULT;
+    state.stats.unitsRecruited++;
+    pushEvent(events, state, {
+      type: GameEventType.UNIT_MERGED,
+      faction: activeFaction,
+      toKey: targetKey,
+      entity: EntityType.HEAVY_CATAPULT,
+      amount: -cost,
+    });
   } else {
     state.stats.unitsRecruited++;
     if (targetCell.faction === activeFaction) {
@@ -1294,6 +1638,49 @@ export function advanceTurn(state: GameState): GameEvent[] {
 
   // Apply active diplomatic subsidies for the starting faction
   processTurnSubsidies(state, nextFaction);
+
+  // Process persistent Fire Zones owned by `nextFaction` (1 damage/turn across radius 3)
+  if (state.fireZones && state.fireZones.length > 0) {
+    const survivingZones: NonNullable<GameState['fireZones']> = [];
+    for (const zone of state.fireZones) {
+      if (zone.faction !== nextFaction) {
+        if (zone.turnsRemaining > 0) survivingZones.push(zone);
+        continue;
+      }
+      if (zone.turnsRemaining <= 0) continue;
+
+      const burnKeys = getHexKeysInRadius(state, zone.centerKey, zone.radius);
+      for (const bk of burnKeys) {
+        const cell = state.cells[bk];
+        if (!cell) continue;
+        const res = applySiegeDamageToCell(
+          state,
+          cell,
+          FIRE_ZONE_TICK_DAMAGE,
+          nextFaction,
+          EntityType.HEAVY_CATAPULT,
+          null,
+          CatapultAmmoType.FIRE,
+          'Огонь: ',
+        );
+        if (res.damaged) {
+          pushEvent(events, state, {
+            type: GameEventType.FIRE_ZONE_DAMAGE,
+            faction: nextFaction,
+            toKey: bk,
+            amount: FIRE_ZONE_TICK_DAMAGE,
+            note: res.note,
+          });
+        }
+      }
+
+      const nextRem = zone.turnsRemaining - 1;
+      if (nextRem > 0) {
+        survivingZones.push({...zone, turnsRemaining: nextRem});
+      }
+    }
+    state.fireZones = survivingZones;
+  }
 
   // Decrement active Regenerators owned by `nextFaction` after their turn's harvest
   if (state.regenerators && state.regenerators.length > 0) {

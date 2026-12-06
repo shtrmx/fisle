@@ -21,10 +21,12 @@ const dialogTitle = computed(() =>
 );
 
 watch(
-  () => store.showNewGameDialog,
-  (isOpen) => {
+  () => [store.showNewGameDialog, store.pendingInviteRoomCode] as const,
+  ([isOpen]) => {
     if (isOpen) {
       resetKey.value += 1;
+    } else if (store.pendingInviteRoomCode) {
+      store.clearPendingInviteRoomCode();
     }
   },
 );
@@ -41,6 +43,7 @@ watch(
       :initial-tab="store.newGameDialogInitialTab"
       :show-tabs="true"
       :reset-key="resetKey"
+      :initial-join-code="store.pendingInviteRoomCode"
       @header-change="(h) => (setupHeader = h)"
       @cancel="store.showNewGameDialog = false"
     />

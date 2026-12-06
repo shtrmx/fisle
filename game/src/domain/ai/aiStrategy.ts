@@ -206,9 +206,11 @@ export function evaluateWorldPower(state: GameState): WorldPowerAssessment {
     let mil = 0;
     if (isUnit(cell.entity)) {
       mil =
-        cell.entity === EntityType.CATAPULT
-          ? 3.2
-          : getUnitStrength(cell.entity) * 1.45;
+        cell.entity === EntityType.HEAVY_CATAPULT
+          ? 5.8
+          : cell.entity === EntityType.CATAPULT
+            ? 3.6
+            : getUnitStrength(cell.entity) * 1.45;
     } else if (cell.entity === EntityType.STRONG_TOWER) {
       mil = 2.6;
     } else if (cell.entity === EntityType.TOWER) {

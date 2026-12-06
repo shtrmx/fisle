@@ -11,6 +11,7 @@ import {
   Globe,
   KeyRound,
   Laptop,
+  Link2,
   Loader2,
   Lock,
   LogOut,
@@ -27,6 +28,7 @@ import {APP_VERSION} from '@/domain/app/version';
 import {FACTION_PALETTES} from '@/domain/game/rules';
 import {FactionId, MapSize} from '@/domain/game/types';
 import type {FactionController} from '@/domain/multiplayer/types';
+import {buildRoomInviteUrl} from '@/infrastructure/multiplayer/wsClient';
 import {MAX_SAVE_SLOTS} from '@/infrastructure/storage/saveGameStorage';
 import {useGameStore} from '@/application/stores/useGameStore';
 import ModalDialog from '@/components/ui/dialog/ModalDialog.vue';
@@ -45,8 +47,10 @@ const store = useGameStore();
 const pauseView = ref<PauseCardView>('main');
 const copiedSeed = ref(false);
 const copiedRoom = ref(false);
+const copiedInviteLink = ref(false);
 let copySeedTimer = 0;
 let copyRoomTimer = 0;
+let copyInviteLinkTimer = 0;
 
 // Offline -> Host Online state
 const confirmDisbandRoom = ref(false);
@@ -297,6 +301,16 @@ async function copyRoomCode(): Promise<void> {
   }, 1800);
 }
 
+async function copyRoomInviteLink(): Promise<void> {
+  if (!store.roomCode) return;
+  await copyText(buildRoomInviteUrl(store.roomCode));
+  copiedInviteLink.value = true;
+  window.clearTimeout(copyInviteLinkTimer);
+  copyInviteLinkTimer = window.setTimeout(() => {
+    copiedInviteLink.value = false;
+  }, 1800);
+}
+
 function openSaveSlots(): void {
   store.showPauseDialog = false;
   store.showSaveLoadDialog = true;
@@ -352,10 +366,22 @@ function confirmExitSoloMatch(): void {
               type="button"
               class="inline-flex size-7 items-center justify-center rounded border border-border bg-secondary/70 text-foreground hover:bg-accent cursor-pointer"
               aria-label="Копировать код комнаты"
+              title="Копировать код комнаты"
               @click="copyRoomCode"
             >
               <Check v-if="copiedRoom" class="size-3.5 text-emerald-400" />
               <Copy v-else class="size-3.5" />
+            </button>
+            <button
+              type="button"
+              class="inline-flex h-7 items-center gap-1 rounded border border-primary/40 bg-primary/15 px-2 text-[11px] font-medium text-primary hover:bg-primary/25 cursor-pointer"
+              aria-label="Копировать ссылку-приглашение"
+              title="Копировать ссылку-приглашение"
+              @click="copyRoomInviteLink"
+            >
+              <Check v-if="copiedInviteLink" class="size-3.5 text-emerald-400" />
+              <Link2 v-else class="size-3.5" />
+              <span>{{ copiedInviteLink ? 'Готово' : 'Ссылка' }}</span>
             </button>
           </div>
         </div>

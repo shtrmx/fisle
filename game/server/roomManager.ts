@@ -7,6 +7,7 @@ import {
   executeDemolishBuilding,
   executeLaunchFlare,
   executePlaceRegenerator,
+  executeTransferProvinceMoney,
   executeUnitMove,
   getActiveFaction,
 } from '@/domain/game/gameEngine';
@@ -29,10 +30,12 @@ import {
 import {
   FACTION_PALETTES,
   PLAYABLE_FACTIONS,
+  computeVisibleHexes,
   getTurnTimeLimitSeconds,
 } from '@/domain/game/rules';
 import {
   FactionId,
+  GameEventType,
   GameMode,
   type DiplomaticNotice,
   type GameConfig,
@@ -40,6 +43,7 @@ import {
   type GameState,
 } from '@/domain/game/types';
 import {runSingleAiStep} from '@/domain/ai/aiService';
+import {evaluateWorldPower} from '@/domain/ai/aiStrategy';
 import {generateRoomName} from '@/domain/multiplayer/roomNameGenerator';
 import type {
   ChatMessage,
@@ -70,6 +74,12 @@ interface ServerPlayer {
   socket: WsSocket | null;
 }
 
+interface RoomParticipantRecord {
+  factionId: FactionId;
+  nickname: string;
+  joinedAtMs: number;
+}
+
 interface ServerRoom {
   code: string;
   name: string;
@@ -77,6 +87,7 @@ interface ServerRoom {
   status: RoomStatus;
   config: GameConfig;
   creatorCookieId: string | null;
+  participants: Map<string, RoomParticipantRecord>;
   createdAtMs: number;
   lastActivityAtMs: number;
   players: ServerPlayer[];
@@ -349,18 +360,84 @@ export class RoomManager {
     return true;
   }
 
-  public getPlayerRoomHistory(cookieId: string): RoomHistoryResponse {
+  private findLatestPlayerByCookie(
+    room: ServerRoom,
+    cookieId: string,
+  ): ServerPlayer | undefined {
+    for (let i = room.players.length - 1; i >= 0; i--) {
+      const p = room.players[i];
+      if (!p.left && p.cookieId === cookieId) {
+        return p;
+      }
+    }
+    for (let i = room.players.length - 1; i >= 0; i--) {
+      const p = room.players[i];
+      if (p.cookieId === cookieId) {
+        return p;
+      }
+    }
+    return undefined;
+  }
+
+  private recordParticipant(
+    room: ServerRoom,
+    cookieId: string | null,
+    factionId: FactionId,
+    nickname: string,
+  ): void {
+    if (!cookieId) return;
+    room.participants.set(cookieId, {
+      factionId,
+      nickname,
+      joinedAtMs: Date.now(),
+    });
+  }
+
+  private hasOpenJoinableSlot(room: ServerRoom): boolean {
+    if (room.status === 'FINISHED') return false;
+    const activePlayers = room.players.filter((p) => !p.left);
+    if (room.status === 'WAITING') {
+      return activePlayers.length < room.config.humanCount;
+    }
+    if (room.status === 'PLAYING' && room.state) {
+      const occupied = new Set(activePlayers.map((p) => p.factionId));
+      for (const fId of room.state.turnOrder) {
+        const info = room.state.factions[fId];
+        if (!info || info.isEliminated) continue;
+        const ctrl =
+          room.factionControllers[fId] ?? (info.isHuman ? 'ONLINE' : 'AI');
+        if ((ctrl === 'ONLINE' && !occupied.has(fId)) || ctrl === 'AI') {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  public getPlayerRoomHistory(
+    cookieId: string,
+    extraKnownCodes?: readonly string[],
+  ): RoomHistoryResponse {
     this.cleanupStaleRooms();
     const entries: RoomHistoryEntry[] = [];
     let createdCount = 0;
+    const extraCodeSet = new Set(
+      (extraKnownCodes ?? [])
+        .map((c) => c.trim().toUpperCase())
+        .filter((c) => c.length >= 4 && c.length <= 12),
+    );
 
     for (const room of this.rooms.values()) {
       const isCreator = room.creatorCookieId === cookieId;
       if (isCreator) {
         createdCount++;
       }
-      const myPlayer = room.players.find((p) => p.cookieId === cookieId);
-      if (!isCreator && !myPlayer) continue;
+      const myPlayer = this.findLatestPlayerByCookie(room, cookieId);
+      const participant = room.participants.get(cookieId);
+      const isRememberedJoined = extraCodeSet.has(room.code);
+      if (!isCreator && !myPlayer && !participant && !isRememberedJoined) {
+        continue;
+      }
 
       const onlineCount = room.players.filter((p) => p.online && !p.left).length;
       const totalPlayers =
@@ -370,21 +447,44 @@ export class RoomManager {
             ? room.state.turnOrder.length
             : room.config.factionCount;
 
-      const factionId = myPlayer?.factionId ?? room.players[0]?.factionId ?? FactionId.EMERALD;
+      const factionId =
+        myPlayer?.factionId ??
+        participant?.factionId ??
+        room.players[0]?.factionId ??
+        FactionId.EMERALD;
       const nickname =
-        myPlayer?.nickname ?? FACTION_PALETTES[factionId]?.name ?? 'Игрок';
+        myPlayer?.nickname ??
+        participant?.nickname ??
+        FACTION_PALETTES[factionId]?.name ??
+        'Игрок';
 
-      // Verify whether player can still rejoin their seat
-      let canRejoin = true;
-      if (myPlayer && myPlayer.left && room.status === 'PLAYING' && room.state) {
-        const seatTaken = room.players.some(
-          (p) => !p.left && p.factionId === myPlayer.factionId,
-        );
-        const fInfo = room.state.factions[myPlayer.factionId];
-        if (seatTaken && fInfo && !fInfo.isEliminated) {
-          canRejoin = false;
+      // Verify whether player can directly rejoin their own seat by cookie
+      let hasDirectSeat = Boolean(myPlayer || participant);
+      if (hasDirectSeat) {
+        const seatFaction = myPlayer?.factionId ?? participant?.factionId;
+        const isCurrentlyLeft = myPlayer ? myPlayer.left : true;
+        if (isCurrentlyLeft && room.status === 'WAITING') {
+          const activePlayers = room.players.filter((p) => !p.left);
+          if (activePlayers.length >= room.config.humanCount) {
+            hasDirectSeat = false;
+          }
+        } else if (
+          isCurrentlyLeft &&
+          room.status === 'PLAYING' &&
+          room.state &&
+          seatFaction !== undefined
+        ) {
+          const seatTaken = room.players.some(
+            (p) => !p.left && p.factionId === seatFaction,
+          );
+          const fInfo = room.state.factions[seatFaction];
+          if (seatTaken && fInfo && !fInfo.isEliminated) {
+            hasDirectSeat = false;
+          }
         }
       }
+
+      const canRejoin = hasDirectSeat || this.hasOpenJoinableSlot(room);
 
       entries.push({
         code: room.code,
@@ -393,8 +493,10 @@ export class RoomManager {
         turn: room.state?.turn ?? 0,
         factionId,
         nickname,
-        isHost: Boolean(myPlayer?.isHost),
+        isHost: Boolean(myPlayer && !myPlayer.left && myPlayer.isHost),
         isCreator,
+        isParticipant: !isCreator,
+        hasDirectSeat,
         isPaused: room.isPaused,
         onlineCount,
         totalPlayers,
@@ -687,10 +789,18 @@ export class RoomManager {
     payload: ServerWsMessage,
     excludePlayerId?: string,
   ): void {
+    let serialized: string | null = null;
     for (const p of room.players) {
-      if (p.left || !p.socket) continue;
+      if (p.left || !p.socket || p.socket.readyState !== 1) continue;
       if (excludePlayerId && p.playerId === excludePlayerId) continue;
-      sendJson(p.socket, payload);
+      if (serialized === null) {
+        serialized = JSON.stringify(payload);
+      }
+      try {
+        p.socket.send(serialized);
+      } catch {
+        // Ignore closed socket race
+      }
     }
   }
 
@@ -877,6 +987,7 @@ export class RoomManager {
       status: 'WAITING',
       config,
       creatorCookieId: cookieId,
+      participants: new Map(),
       createdAtMs: now,
       lastActivityAtMs: now,
       players: [hostPlayer],
@@ -895,6 +1006,7 @@ export class RoomManager {
       aiRunToken: 0,
     };
 
+    this.recordParticipant(room, cookieId, factionId, nickname);
     this.rooms.set(code, room);
     this.socketBindings.set(socket, {roomCode: code, playerId});
 
@@ -1012,6 +1124,7 @@ export class RoomManager {
       status: state.winner !== null ? 'FINISHED' : 'PLAYING',
       config,
       creatorCookieId: cookieId,
+      participants: new Map(),
       createdAtMs: now,
       lastActivityAtMs: now,
       players: [hostPlayer],
@@ -1030,6 +1143,7 @@ export class RoomManager {
       aiRunToken: 0,
     };
 
+    this.recordParticipant(room, cookieId, primaryFactionId, nickname);
     this.rooms.set(code, room);
     this.socketBindings.set(socket, {roomCode: code, playerId});
 
@@ -1156,6 +1270,7 @@ export class RoomManager {
       fInfo.isHuman = true;
       fInfo.name = nickname;
       room.players.push(newPlayer);
+      this.recordParticipant(room, cookieId, factionId, nickname);
       this.socketBindings.set(socket, {roomCode: code, playerId});
       this.touchRoom(room);
       this.resumeRoomAfterReturn(room);
@@ -1238,6 +1353,7 @@ export class RoomManager {
 
     room.players.push(newPlayer);
     room.factionControllers[factionId] = 'ONLINE';
+    this.recordParticipant(room, cookieId, factionId, nickname);
     this.socketBindings.set(socket, {roomCode: code, playerId});
     this.touchRoom(room);
 
@@ -1336,6 +1452,12 @@ export class RoomManager {
     if (cookieId && !player.cookieId) {
       player.cookieId = cookieId;
     }
+    this.recordParticipant(
+      room,
+      player.cookieId ?? cookieId,
+      player.factionId,
+      player.nickname,
+    );
     this.socketBindings.set(socket, {roomCode: code, playerId});
     this.touchRoom(room);
     this.resumeRoomAfterReturn(room);
@@ -1378,7 +1500,23 @@ export class RoomManager {
       return;
     }
 
-    const player = room.players.find((p) => p.cookieId === cookieId);
+    let player = this.findLatestPlayerByCookie(room, cookieId);
+    if (!player) {
+      const participant = room.participants.get(cookieId);
+      if (participant) {
+        player = {
+          playerId: generateId('p'),
+          cookieId,
+          nickname: participant.nickname,
+          factionId: participant.factionId,
+          isHost: false,
+          online: false,
+          left: true,
+          socket: null,
+        };
+        room.players.push(player);
+      }
+    }
     if (!player) {
       sendJson(socket, {
         type: 'error',
@@ -1461,6 +1599,7 @@ export class RoomManager {
 
     player.socket = socket;
     player.online = true;
+    this.recordParticipant(room, cookieId, player.factionId, player.nickname);
     this.socketBindings.set(socket, {roomCode: code, playerId: player.playerId});
     this.touchRoom(room);
     this.resumeRoomAfterReturn(room);
@@ -1502,6 +1641,9 @@ export class RoomManager {
         reason,
       });
     }
+    if (target.cookieId) {
+      room.participants.delete(target.cookieId);
+    }
     target.left = true;
     target.online = false;
     target.socket = null;
@@ -1541,6 +1683,9 @@ export class RoomManager {
           type: 'room:left',
           reason: 'Вы были исключены из комнаты.',
         });
+      }
+      if (target.cookieId) {
+        room.participants.delete(target.cookieId);
       }
       room.players = room.players.filter((p) => p.playerId !== targetPlayerId);
       delete room.factionControllers[target.factionId];
@@ -2004,6 +2149,7 @@ export class RoomManager {
           room.state,
           action.catapultKey,
           action.targetKey,
+          action.ammoType,
         );
         if (events.length > 0) {
           room.undoStack = [...room.undoStack.slice(-19), snap];
@@ -2040,6 +2186,19 @@ export class RoomManager {
           room.state,
           action.provinceId,
           action.targetKey,
+        );
+        if (events.length > 0) {
+          room.undoStack = [...room.undoStack.slice(-19), snap];
+        }
+        break;
+      }
+      case 'TRANSFER_PROVINCE_MONEY': {
+        const snap = cloneGameState(room.state);
+        events = executeTransferProvinceMoney(
+          room.state,
+          action.fromProvinceId,
+          action.toProvinceId,
+          action.amount,
         );
         if (events.length > 0) {
           room.undoStack = [...room.undoStack.slice(-19), snap];
@@ -2496,6 +2655,69 @@ export class RoomManager {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
+  private computeOnlineHumanVisibleUnion(room: ServerRoom): Set<string> | null {
+    if (!room.state || !room.config.fogOfWar) return null;
+    const visibleUnion = new Set<string>();
+    const checkedFactions = new Set<FactionId>();
+    for (const p of room.players) {
+      if (p.left || !p.online) continue;
+      if (room.state.factions[p.factionId]?.isEliminated) return null;
+      if (!checkedFactions.has(p.factionId)) {
+        checkedFactions.add(p.factionId);
+        for (const k of computeVisibleHexes(room.state, p.factionId)) {
+          visibleUnion.add(k);
+        }
+      }
+      if (p.isHost) {
+        for (const fId of room.state.turnOrder) {
+          if (
+            room.factionControllers[fId] === 'HOTSEAT' &&
+            !checkedFactions.has(fId)
+          ) {
+            if (room.state.factions[fId]?.isEliminated) return null;
+            checkedFactions.add(fId);
+            for (const k of computeVisibleHexes(room.state, fId)) {
+              visibleUnion.add(k);
+            }
+          }
+        }
+      }
+    }
+    return visibleUnion;
+  }
+
+  private areServerEventsVisible(
+    events: readonly GameEvent[],
+    visibleUnion: ReadonlySet<string> | null,
+  ): boolean {
+    if (visibleUnion === null) return true;
+    for (const ev of events) {
+      if (
+        ev.type === GameEventType.GAME_WON ||
+        ev.type === GameEventType.DIPLOMACY_UPDATED ||
+        ev.type === GameEventType.FLARE_LAUNCHED
+      ) {
+        return true;
+      }
+      if (ev.toKey && visibleUnion.has(ev.toKey)) return true;
+      if (ev.fromKey && visibleUnion.has(ev.fromKey)) return true;
+    }
+    return false;
+  }
+
+  private hasServerStrategicChange(events: readonly GameEvent[]): boolean {
+    for (const ev of events) {
+      if (
+        ev.type === GameEventType.HEX_CAPTURED ||
+        ev.type === GameEventType.PROVINCE_BANKRUPT ||
+        ev.type === GameEventType.GAME_WON
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private async runServerAiTurns(room: ServerRoom): Promise<void> {
     if (!room.state) return;
     const token = ++room.aiRunToken;
@@ -2532,13 +2754,20 @@ export class RoomManager {
             isAiStep: true,
           });
           if (room.state.winner !== null) break;
+          await this.delay(115);
+        } else {
+          await this.delay(40);
         }
 
-        await this.delay(220);
         if (token !== room.aiRunToken || !room.state || room.isPaused) return;
         if (room.factionControllers[aiFaction] !== 'AI') break;
 
+        let worldPower = evaluateWorldPower(room.state);
+        let visibleUnion = this.computeOnlineHumanVisibleUnion(room);
+        const pendingHiddenEvents: GameEvent[] = [];
+        let hiddenStepsSinceYield = 0;
         let safetySteps = 0;
+
         while (
           token === room.aiRunToken &&
           room.state &&
@@ -2547,21 +2776,51 @@ export class RoomManager {
         ) {
           if (room.factionControllers[aiFaction] !== 'AI') break;
           safetySteps++;
-          const step = runSingleAiStep(room.state);
+          const step = runSingleAiStep(room.state, worldPower);
           if (!step.performed) break;
-          this.broadcast(room, {
-            type: 'game:state_updated',
-            state: room.state,
-            events: step.events,
-            elapsedSeconds: getRoomElapsedSeconds(room),
-            turnRemainingSeconds: getTurnTimeLimitSeconds(room.config),
-            waitingForFactionId: null,
-            factionControllers: {...room.factionControllers},
-            canUndo: false,
-            isAiStep: true,
-          });
-          if (room.state.winner !== null) break;
-          await this.delay(175);
+
+          const strategicChange = this.hasServerStrategicChange(step.events);
+          if (safetySteps % 4 === 0 || strategicChange) {
+            worldPower = evaluateWorldPower(room.state);
+          }
+
+          const isVisibleStep = this.areServerEventsVisible(
+            step.events,
+            visibleUnion,
+          );
+
+          if (isVisibleStep || room.state.winner !== null) {
+            const mergedEvents =
+              pendingHiddenEvents.length > 0
+                ? [...pendingHiddenEvents, ...step.events]
+                : step.events;
+            pendingHiddenEvents.length = 0;
+            hiddenStepsSinceYield = 0;
+
+            this.broadcast(room, {
+              type: 'game:state_updated',
+              state: room.state,
+              events: mergedEvents,
+              elapsedSeconds: getRoomElapsedSeconds(room),
+              turnRemainingSeconds: getTurnTimeLimitSeconds(room.config),
+              waitingForFactionId: null,
+              factionControllers: {...room.factionControllers},
+              canUndo: false,
+              isAiStep: true,
+            });
+            if (room.state.winner !== null) break;
+            if (strategicChange) {
+              visibleUnion = this.computeOnlineHumanVisibleUnion(room);
+            }
+            await this.delay(110);
+          } else {
+            pendingHiddenEvents.push(...step.events);
+            hiddenStepsSinceYield++;
+            if (hiddenStepsSinceYield >= 6) {
+              hiddenStepsSinceYield = 0;
+              await this.delay(0);
+            }
+          }
         }
 
         if (token !== room.aiRunToken || !room.state || room.isPaused) return;
@@ -2572,7 +2831,7 @@ export class RoomManager {
           this.broadcast(room, {
             type: 'game:state_updated',
             state: room.state,
-            events: [],
+            events: pendingHiddenEvents,
             elapsedSeconds: getRoomElapsedSeconds(room),
             turnRemainingSeconds: getTurnTimeLimitSeconds(room.config),
             waitingForFactionId: null,
@@ -2600,7 +2859,10 @@ export class RoomManager {
         this.broadcast(room, {
           type: 'game:state_updated',
           state: room.state,
-          events: turnEvents,
+          events:
+            pendingHiddenEvents.length > 0
+              ? [...pendingHiddenEvents, ...turnEvents]
+              : turnEvents,
           elapsedSeconds: getRoomElapsedSeconds(room),
           turnRemainingSeconds: getTurnRemainingSeconds(room),
           waitingForFactionId: nextWaiting,

@@ -41,6 +41,13 @@ export interface TabletopMaterialLibrary {
   highlightAttackFill: THREE.MeshBasicMaterial;
   highlightCatapult: THREE.MeshBasicMaterial;
   highlightCatapultFill: THREE.MeshBasicMaterial;
+  highlightCatapultRangeFill: THREE.MeshBasicMaterial;
+  highlightBlast: THREE.MeshBasicMaterial;
+  highlightBlastFill: THREE.MeshBasicMaterial;
+  highlightBlastCenter: THREE.MeshBasicMaterial;
+  fireCoreMat: THREE.MeshBasicMaterial;
+  fireFlameMat: THREE.MeshBasicMaterial;
+  fireEmberFill: THREE.MeshBasicMaterial;
   highlightBuild: THREE.MeshBasicMaterial;
   highlightBuildFill: THREE.MeshBasicMaterial;
   highlightDemolish: THREE.MeshBasicMaterial;
@@ -428,6 +435,69 @@ export function createMaterialLibrary(
       toneMapped: false,
     }),
   );
+  const highlightCatapultRangeFill = register(
+    new THREE.MeshBasicMaterial({
+      color: '#ea580c',
+      transparent: true,
+      opacity: 0.14,
+      depthWrite: false,
+      toneMapped: false,
+    }),
+  );
+  const highlightBlast = register(
+    new THREE.MeshBasicMaterial({
+      color: '#fb923c',
+      transparent: true,
+      opacity: 0.98,
+      depthWrite: false,
+      toneMapped: false,
+    }),
+  );
+  const highlightBlastFill = register(
+    new THREE.MeshBasicMaterial({
+      color: '#ea580c',
+      transparent: true,
+      opacity: 0.44,
+      depthWrite: false,
+      toneMapped: false,
+    }),
+  );
+  const highlightBlastCenter = register(
+    new THREE.MeshBasicMaterial({
+      color: '#fef08a',
+      transparent: true,
+      opacity: 1,
+      depthWrite: false,
+      toneMapped: false,
+    }),
+  );
+  const fireCoreMat = register(
+    new THREE.MeshBasicMaterial({
+      color: '#fef08a',
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+      toneMapped: false,
+    }),
+  );
+  const fireFlameMat = register(
+    new THREE.MeshBasicMaterial({
+      color: '#f97316',
+      transparent: true,
+      opacity: 0.82,
+      depthWrite: false,
+      toneMapped: false,
+    }),
+  );
+  const fireEmberFill = register(
+    new THREE.MeshBasicMaterial({
+      color: '#dc2626',
+      transparent: true,
+      opacity: 0.28,
+      depthWrite: false,
+      toneMapped: false,
+    }),
+  );
   const highlightBuild = register(
     new THREE.MeshBasicMaterial({
       color: '#00e676',
@@ -604,6 +674,13 @@ export function createMaterialLibrary(
     highlightAttackFill,
     highlightCatapult,
     highlightCatapultFill,
+    highlightCatapultRangeFill,
+    highlightBlast,
+    highlightBlastFill,
+    highlightBlastCenter,
+    fireCoreMat,
+    fireFlameMat,
+    fireEmberFill,
     highlightBuild,
     highlightBuildFill,
     highlightDemolish,

@@ -56,11 +56,13 @@ const props = withDefaults(
     initialTab?: SetupModeTab;
     showTabs?: boolean;
     resetKey?: number;
+    initialJoinCode?: string | null;
   }>(),
   {
     initialTab: 'create',
     showTabs: true,
     resetKey: 0,
+    initialJoinCode: null,
   },
 );
 
@@ -233,9 +235,15 @@ function syncFromConfig(tab: SetupModeTab): void {
 }
 
 watch(
-  () => [props.initialTab, props.resetKey] as const,
-  ([nextTab]) => {
+  () => [props.initialTab, props.resetKey, props.initialJoinCode] as const,
+  ([nextTab, , inviteCode]) => {
     syncFromConfig(nextTab);
+    const cleanInvite = inviteCode?.trim().toUpperCase().replace(/[^A-Z0-9]/g, '') ?? '';
+    if (nextTab === 'join' && cleanInvite.length >= 4) {
+      skipAutoLookupOnce.value = true;
+      joinCode.value = cleanInvite;
+      void lookupRoom();
+    }
   },
   { immediate: true },
 );

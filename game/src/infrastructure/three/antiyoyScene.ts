@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
-import {animate} from 'animejs';
+import {animate, type JSAnimation} from 'animejs';
 import {
   axialToWorld,
   getNeighborKeys,
@@ -13,6 +13,7 @@ import {
 } from '@/domain/hex/hexCoordinates';
 import {
   CameraMode,
+  CatapultAmmoType,
   EntityType,
   FactionId,
   GameEventType,
@@ -22,10 +23,14 @@ import {
 import {
   CATAPULT_MIN_RANGE,
   FACTION_PALETTES,
+  getCatapultAmmoBlastRadius,
   getTradingPostClusterAt,
+  isProtectedCountryCell,
+  isTree,
   isUnit,
   type CoverageAreaKind,
 } from '@/domain/game/rules';
+import {getHexKeysInRadius} from '@/domain/game/gameEngine';
 import {
   createMaterialLibrary,
   type TabletopMaterialLibrary,
@@ -59,6 +64,8 @@ export interface InteractionHighlights {
   selectedUnitKey: HexKey | null;
   reachableKeys: Iterable<HexKey>;
   catapultTargetKeys: Iterable<HexKey>;
+  pendingCatapultTargetKey?: HexKey | null;
+  pendingCatapultBlastKeys?: Iterable<HexKey>;
   buildableKeys: Iterable<HexKey>;
   tradingPostPreviewKeys?: Iterable<HexKey>;
   demolishKeys: Iterable<HexKey>;
@@ -81,6 +88,8 @@ interface HexVisualNode {
   figurineRoot: THREE.Group;
   figurine: FigurineHandle | null;
   isAnimatingMove: boolean;
+  moveAnim: JSAnimation | null;
+  popAnim: JSAnimation | null;
 }
 
 const TILE_HEIGHT = 0.28;
@@ -140,6 +149,7 @@ export class AntiyoyThreeScene {
   private readonly fxGroup = new THREE.Group();
   private readonly pulseGroup = new THREE.Group();
   private readonly flaresGroup = new THREE.Group();
+  private readonly fireZonesGroup = new THREE.Group();
 
   private readonly hexNodes = new Map<HexKey, HexVisualNode>();
   private animatedNodes: HexVisualNode[] = [];
@@ -147,6 +157,11 @@ export class AntiyoyThreeScene {
     string,
     {group: THREE.Group; orb: THREE.Object3D; ring: THREE.Object3D; phase: number}
   > = new Map();
+  private fireZoneNodes: Map<
+    HexKey,
+    {group: THREE.Group; flames: THREE.Mesh[]; phase: number}
+  > = new Map();
+  private readonly deferredImpactHexes = new Map<HexKey, number>();
   private activePulseCleanup: (() => void) | null = null;
   private activeBorderPulseCleanup: (() => void) | null = null;
   private viewerFaction: FactionId | null = null;
@@ -164,10 +179,15 @@ export class AntiyoyThreeScene {
   private readonly pulseDiscGeo: THREE.CircleGeometry;
   private readonly borderBarGeo: THREE.BoxGeometry;
   private readonly boulderGeo: THREE.DodecahedronGeometry;
+  private readonly arrowShaftGeo: THREE.CylinderGeometry;
+  private readonly fireballGeo: THREE.SphereGeometry;
+  private readonly fireFlameGeo: THREE.ConeGeometry;
   private readonly flareBeamGeo: THREE.CylinderGeometry;
   private readonly flareOrbGeo: THREE.OctahedronGeometry;
   private readonly flareRingGeo: THREE.TorusGeometry;
   private readonly borderMaterial: THREE.MeshBasicMaterial;
+  private readonly hoverRingMesh: THREE.Mesh;
+  private highlightsDirty = false;
 
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointerNdc = new THREE.Vector2();
@@ -208,6 +228,8 @@ export class AntiyoyThreeScene {
   private selectedUnitKey: HexKey | null = null;
   private reachableKeys = new Set<HexKey>();
   private catapultTargetKeys = new Set<HexKey>();
+  private pendingCatapultTargetKey: HexKey | null = null;
+  private pendingCatapultBlastKeys = new Set<HexKey>();
   private buildableKeys = new Set<HexKey>();
   private tradingPostPreviewKeys = new Set<HexKey>();
   private demolishKeys = new Set<HexKey>();
@@ -286,6 +308,11 @@ export class AntiyoyThreeScene {
     this.pulseDiscGeo.rotateY(Math.PI / 6);
     this.borderBarGeo = new THREE.BoxGeometry(HEX_RADIUS * 0.96, 0.016, 0.072);
     this.boulderGeo = new THREE.DodecahedronGeometry(0.18, 0);
+    this.arrowShaftGeo = new THREE.CylinderGeometry(0.02, 0.028, 0.56, 5);
+    this.arrowShaftGeo.rotateX(Math.PI / 2);
+    this.fireballGeo = new THREE.SphereGeometry(0.24, 10, 8);
+    this.fireFlameGeo = new THREE.ConeGeometry(0.14, 0.44, 5);
+    this.fireFlameGeo.translate(0, 0.22, 0);
     // Beam cone strictly stays underneath the floating orb (height 1.20, orb center at 1.56, bottom >= 1.25)
     this.flareBeamGeo = new THREE.CylinderGeometry(0.11, 0.62, 1.2, 14, 1, true);
     this.flareOrbGeo = new THREE.OctahedronGeometry(0.24, 0);
@@ -296,15 +323,24 @@ export class AntiyoyThreeScene {
       opacity: 0.65,
       depthWrite: false,
     });
+    this.hoverRingMesh = new THREE.Mesh(
+      this.highlightRingGeo,
+      this.materials.highlightHover,
+    );
+    this.hoverRingMesh.visible = false;
+    this.hoverRingMesh.renderOrder = 6;
+    this.hoverRingMesh.frustumCulled = false;
 
     this.setupLighting();
     this.scene.add(this.waterGroup);
     this.scene.add(this.tilesGroup);
     this.scene.add(this.bordersGroup);
     this.scene.add(this.overlaysGroup);
+    this.scene.add(this.hoverRingMesh);
     this.scene.add(this.pulseGroup);
     this.scene.add(this.figurinesGroup);
     this.scene.add(this.flaresGroup);
+    this.scene.add(this.fireZonesGroup);
     this.scene.add(this.fxGroup);
 
     this.bindEvents();
@@ -503,6 +539,8 @@ export class AntiyoyThreeScene {
         figurineRoot,
         figurine: null,
         isAnimatingMove: false,
+        moveAnim: null,
+        popAnim: null,
       };
       this.hexNodes.set(cell.key, node);
 
@@ -528,6 +566,7 @@ export class AntiyoyThreeScene {
     this.buildWaterHexes(state);
     this.refreshFactionBorders(state);
     this.syncFlares(state);
+    this.syncFireZones(state);
     this.rebuildAnimatedNodesList();
     const shadowHalf = Math.max(26, maxExtent + 5);
     this.keyLight.shadow.camera.left = -shadowHalf;
@@ -616,6 +655,17 @@ export class AntiyoyThreeScene {
   }
 
   private clearBoard(): void {
+    for (const node of this.hexNodes.values()) {
+      node.moveAnim?.pause();
+      node.moveAnim = null;
+      node.popAnim?.pause();
+      node.popAnim = null;
+      node.isAnimatingMove = false;
+    }
+    this.activeFxCount = 0;
+    this.highlightsDirty = false;
+    this.hoverRingMesh.visible = false;
+
     this.clearInstancedGroup(this.tilesGroup);
     this.clearInstancedGroup(this.bordersGroup);
     this.clearInstancedGroup(this.overlaysGroup);
@@ -629,9 +679,14 @@ export class AntiyoyThreeScene {
     while (this.flaresGroup.children.length > 0) {
       this.flaresGroup.remove(this.flaresGroup.children[0]);
     }
+    while (this.fireZonesGroup.children.length > 0) {
+      this.fireZonesGroup.remove(this.fireZonesGroup.children[0]);
+    }
     this.hexNodes.clear();
     this.animatedNodes = [];
     this.flareOrbs.clear();
+    this.fireZoneNodes.clear();
+    this.deferredImpactHexes.clear();
   }
 
   private attachFigurineToNode(
@@ -641,6 +696,18 @@ export class AntiyoyThreeScene {
     animatePop: boolean,
     tpVisual?: {part: 'bell' | 'tent1' | 'tent2'; rotY: number} | null,
   ): void {
+    if (node.moveAnim) {
+      node.moveAnim.pause();
+      node.moveAnim = null;
+      if (node.isAnimatingMove) {
+        node.isAnimatingMove = false;
+        this.activeFxCount = Math.max(0, this.activeFxCount - 1);
+      }
+    }
+    if (node.popAnim) {
+      node.popAnim.pause();
+      node.popAnim = null;
+    }
     if (node.figurine) {
       node.figurineRoot.remove(node.figurine.group);
       node.figurine = null;
@@ -673,20 +740,34 @@ export class AntiyoyThreeScene {
 
     if (animatePop && !node.isFogged) {
       handle.group.scale.set(0.05, 0.05, 0.05);
-      animate(handle.group.scale, {
+      node.popAnim = animate(handle.group.scale, {
         x: 1,
         y: 1,
         z: 1,
-        duration: 320,
+        duration: 280,
         ease: 'outBack',
+        onComplete: () => {
+          node.popAnim = null;
+        },
       });
     }
   }
 
-  private playCatapultBoulderFx(fromKey: HexKey, toKey: HexKey): void {
+  private playCatapultProjectileFx(
+    fromKey: HexKey,
+    toKey: HexKey,
+    isHeavy = false,
+    isBoosted = false,
+    ammoType: CatapultAmmoType = CatapultAmmoType.STONE,
+    blastRadius = 0,
+    onImpact?: () => void,
+  ): void {
     const fromNode = this.hexNodes.get(fromKey);
     const toNode = this.hexNodes.get(toKey);
-    if (!fromNode || !toNode) return;
+    if (!fromNode || !toNode) {
+      onImpact?.();
+      return;
+    }
 
     const fromVisible =
       this.visibleHexes === null || this.visibleHexes.has(fromKey);
@@ -694,27 +775,51 @@ export class AntiyoyThreeScene {
       this.visibleHexes === null || this.visibleHexes.has(toKey);
 
     // Completely hide projectiles fired inside Fog of War
-    if (!fromVisible && !toVisible) return;
+    if (!fromVisible && !toVisible) {
+      onImpact?.();
+      return;
+    }
+
+    const impactScale =
+      ammoType === CatapultAmmoType.FIRE
+        ? 3.1
+        : ammoType === CatapultAmmoType.ARROWS
+          ? 2.35
+          : isHeavy
+            ? 1.95
+            : isBoosted
+              ? 1.75
+              : 1.55;
+
+    const ringMat =
+      ammoType === CatapultAmmoType.FIRE
+        ? this.materials.highlightBlast
+        : ammoType === CatapultAmmoType.ARROWS
+          ? this.materials.highlightBlastCenter
+          : this.materials.highlightCatapult;
 
     const spawnImpactRing = (): void => {
+      onImpact?.();
       if (!toVisible) {
         this.activeFxCount = Math.max(0, this.activeFxCount - 1);
         this.markShadowsDirty();
         return;
       }
-      const ring = new THREE.Mesh(
-        this.highlightRingGeo,
-        this.materials.highlightCatapult,
-      );
+      const ring = new THREE.Mesh(this.highlightRingGeo, ringMat);
       ring.position.set(toNode.worldX, toNode.topY + 0.08, toNode.worldZ);
-      ring.scale.setScalar(0.3);
+      ring.scale.setScalar(0.35);
       this.fxGroup.add(ring);
 
       animate(ring.scale, {
-        x: 1.55,
-        y: 1.55,
-        z: 1.55,
-        duration: 340,
+        x: impactScale,
+        y: impactScale,
+        z: impactScale,
+        duration:
+          ammoType === CatapultAmmoType.FIRE
+            ? 520
+            : isHeavy
+              ? 400
+              : 340,
         ease: 'outCubic',
         onComplete: () => {
           this.fxGroup.remove(ring);
@@ -731,14 +836,126 @@ export class AntiyoyThreeScene {
       return;
     }
 
-    const boulder = new THREE.Mesh(this.boulderGeo, this.materials.stoneLight);
-    boulder.castShadow = !this.isSoftwareGl;
     const sx = fromNode.worldX;
-    const sy = fromNode.topY + 0.75;
+    const sy = fromNode.topY + (isHeavy ? 1.05 : 0.75);
     const sz = fromNode.worldZ;
     const tx = toNode.worldX;
     const ty = toNode.topY + 0.25;
     const tz = toNode.worldZ;
+    const horizDist = Math.hypot(tx - sx, tz - sz);
+
+    if (ammoType === CatapultAmmoType.ARROWS) {
+      // Volley of 7 arcing arrows fanning across the AoE blast area
+      const volleyOffsets = [
+        {dx: 0, dz: 0, delay: 0},
+        {dx: 0.75, dz: 0.35, delay: 35},
+        {dx: -0.7, dz: 0.45, delay: 55},
+        {dx: 0.4, dz: -0.75, delay: 75},
+        {dx: -0.55, dz: -0.65, delay: 90},
+        {dx: 1.1, dz: -0.25, delay: 110},
+        {dx: -1.05, dz: 0.2, delay: 125},
+      ];
+      const baseDuration = Math.min(540, 380 + horizDist * 7);
+      const arcHeight = Math.min(4.6, 2.2 + horizDist * 0.14);
+      let impacted = false;
+      this.activeFxCount++;
+
+      volleyOffsets.forEach((off, idx) => {
+        const arrow = new THREE.Mesh(
+          this.arrowShaftGeo,
+          idx === 0 ? this.materials.lanternGlow : this.materials.woodWarm,
+        );
+        arrow.position.set(sx, sy, sz);
+        this.fxGroup.add(arrow);
+        const endX = tx + off.dx * Math.max(0.7, blastRadius * 0.55);
+        const endZ = tz + off.dz * Math.max(0.7, blastRadius * 0.55);
+        const flight = {t: 0};
+        let prevX = sx;
+        let prevY = sy;
+        let prevZ = sz;
+
+        animate(flight, {
+          t: 1,
+          duration: baseDuration,
+          delay: off.delay,
+          ease: 'inOutQuad',
+          onUpdate: () => {
+            const p = flight.t;
+            const nx = sx + (endX - sx) * p;
+            const nz = sz + (endZ - sz) * p;
+            const ny = sy + (ty - sy) * p + Math.sin(p * Math.PI) * arcHeight;
+            arrow.position.set(nx, ny, nz);
+            if (p > 0.01) {
+              arrow.lookAt(
+                nx + (nx - prevX),
+                ny + (ny - prevY),
+                nz + (nz - prevZ),
+              );
+            }
+            prevX = nx;
+            prevY = ny;
+            prevZ = nz;
+          },
+          onComplete: () => {
+            this.fxGroup.remove(arrow);
+            if (idx === 0 && !impacted) {
+              impacted = true;
+              spawnImpactRing();
+            }
+          },
+        });
+      });
+      return;
+    }
+
+    if (ammoType === CatapultAmmoType.FIRE) {
+      // Blazing incendiary fireball (bright gold core + outer orange flame halo)
+      const fireballGroup = new THREE.Group();
+      const core = new THREE.Mesh(this.fireballGeo, this.materials.fireCoreMat);
+      core.scale.setScalar(0.95);
+      const halo = new THREE.Mesh(this.fireballGeo, this.materials.fireFlameMat);
+      halo.scale.setScalar(1.42);
+      fireballGroup.add(core);
+      fireballGroup.add(halo);
+      fireballGroup.position.set(sx, sy, sz);
+      this.fxGroup.add(fireballGroup);
+      this.activeFxCount++;
+
+      const arcHeight = Math.min(5.2, 2.8 + horizDist * 0.16);
+      const flight = {t: 0};
+      animate(flight, {
+        t: 1,
+        duration: Math.min(640, 480 + horizDist * 10),
+        ease: 'inOutQuad',
+        onUpdate: () => {
+          const p = flight.t;
+          fireballGroup.position.x = sx + (tx - sx) * p;
+          fireballGroup.position.z = sz + (tz - sz) * p;
+          fireballGroup.position.y =
+            sy + (ty - sy) * p + Math.sin(p * Math.PI) * arcHeight;
+          const pulse = 1 + Math.sin(p * Math.PI * 8) * 0.14;
+          halo.scale.setScalar(1.42 * pulse);
+          fireballGroup.rotation.y += 0.25;
+        },
+        onComplete: () => {
+          this.fxGroup.remove(fireballGroup);
+          spawnImpactRing();
+        },
+      });
+      return;
+    }
+
+    const boulderMat = isBoosted
+      ? this.materials.lanternGlow
+      : isHeavy
+        ? this.materials.brassBurnished
+        : this.materials.stoneLight;
+    const boulder = new THREE.Mesh(this.boulderGeo, boulderMat);
+    boulder.castShadow = !this.isSoftwareGl;
+    boulder.scale.setScalar(isHeavy ? 1.48 : isBoosted ? 1.22 : 1.0);
+    const arcHeight = isHeavy
+      ? Math.min(5.8, 3.0 + horizDist * 0.16)
+      : Math.min(3.4, 2.4 + horizDist * 0.08);
 
     boulder.position.set(sx, sy, sz);
     this.fxGroup.add(boulder);
@@ -747,14 +964,14 @@ export class AntiyoyThreeScene {
     const flight = {t: 0};
     animate(flight, {
       t: 1,
-      duration: 440,
+      duration: isHeavy ? Math.min(620, 440 + horizDist * 8) : 420,
       ease: 'inOutQuad',
       onUpdate: () => {
         const p = flight.t;
         boulder.position.x = sx + (tx - sx) * p;
         boulder.position.z = sz + (tz - sz) * p;
         boulder.position.y =
-          sy + (ty - sy) * p + Math.sin(p * Math.PI) * 2.6;
+          sy + (ty - sy) * p + Math.sin(p * Math.PI) * arcHeight;
         boulder.rotation.x += 0.2;
         boulder.rotation.z += 0.14;
       },
@@ -765,6 +982,110 @@ export class AntiyoyThreeScene {
     });
   }
 
+  private syncFireZones(state: GameState): boolean {
+    const desiredKeys = new Set<HexKey>();
+    for (const zone of state.fireZones ?? []) {
+      if (zone.turnsRemaining <= 0) continue;
+      for (const hk of getHexKeysInRadius(state, zone.centerKey, zone.radius)) {
+        if (!this.hexNodes.has(hk)) continue;
+        if (this.visibleHexes && !this.visibleHexes.has(hk)) continue;
+        const cell = state.cells[hk];
+        if (cell && isProtectedCountryCell(state, zone.faction, cell)) continue;
+        desiredKeys.add(hk);
+      }
+    }
+
+    let changed = false;
+    let idx = 0;
+    for (const hk of desiredKeys) {
+      if (this.fireZoneNodes.has(hk)) {
+        idx++;
+        continue;
+      }
+      const node = this.hexNodes.get(hk);
+      if (!node) continue;
+      const g = new THREE.Group();
+      g.position.set(node.worldX, node.topY + 0.02, node.worldZ);
+
+      const emberDisc = new THREE.Mesh(
+        this.pulseDiscGeo,
+        this.materials.fireEmberFill,
+      );
+      emberDisc.position.y = 0.015;
+      emberDisc.scale.setScalar(0.86);
+      emberDisc.renderOrder = 3;
+      g.add(emberDisc);
+
+      const flameOffsets = [
+        {x: -0.26, z: -0.18, s: 0.95, mat: this.materials.fireFlameMat},
+        {x: 0.24, z: -0.12, s: 0.82, mat: this.materials.fireCoreMat},
+        {x: 0.02, z: 0.25, s: 0.9, mat: this.materials.fireFlameMat},
+      ];
+      const flames: THREE.Mesh[] = [];
+      for (const fo of flameOffsets) {
+        const cone = new THREE.Mesh(this.fireFlameGeo, fo.mat);
+        cone.position.set(fo.x, 0.02, fo.z);
+        cone.scale.setScalar(fo.s);
+        cone.renderOrder = 7;
+        g.add(cone);
+        flames.push(cone);
+      }
+
+      this.fireZonesGroup.add(g);
+      this.fireZoneNodes.set(hk, {
+        group: g,
+        flames,
+        phase: idx++ * 1.17 + node.worldX * 0.5,
+      });
+      changed = true;
+    }
+
+    for (const [hk, entry] of this.fireZoneNodes.entries()) {
+      if (!desiredKeys.has(hk)) {
+        this.fireZonesGroup.remove(entry.group);
+        this.fireZoneNodes.delete(hk);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  private flushDeferredImpactKeys(keys: HexKey[]): void {
+    const state = this.lastGameState;
+    let figurinesChanged = false;
+    for (const key of keys) {
+      const remaining = (this.deferredImpactHexes.get(key) ?? 1) - 1;
+      if (remaining > 0) {
+        this.deferredImpactHexes.set(key, remaining);
+        continue;
+      }
+      this.deferredImpactHexes.delete(key);
+      if (!state) continue;
+      const node = this.hexNodes.get(key);
+      const cell = state.cells[key];
+      if (!node || !cell) continue;
+      const tpVisual =
+        cell.entity === EntityType.TRADING_POST
+          ? this.resolveTradingPostVisual(state, key)
+          : null;
+      this.attachFigurineToNode(
+        node,
+        cell.entity,
+        cell.faction,
+        false,
+        tpVisual,
+      );
+      if (node.figurine) {
+        node.figurine.group.visible = !node.isFogged;
+      }
+      figurinesChanged = true;
+    }
+    if (figurinesChanged) {
+      this.rebuildAnimatedNodesList();
+      this.markShadowsDirty();
+    }
+  }
+
   private upsertMarkerOrb(
     id: string,
     node: HexVisualNode,
@@ -772,11 +1093,26 @@ export class AntiyoyThreeScene {
     orbMat: THREE.Material,
     ringMat: THREE.Material,
     phase: number,
-  ): void {
-    if (this.flareOrbs.has(id)) return;
+    offsetX = 0,
+    offsetZ = 0,
+  ): boolean {
+    const targetX = node.worldX + offsetX;
+    const targetY = node.topY + 0.04;
+    const targetZ = node.worldZ + offsetZ;
+    const existing = this.flareOrbs.get(id);
+    if (existing) {
+      const moved =
+        Math.abs(existing.group.position.x - targetX) > 1e-4 ||
+        Math.abs(existing.group.position.y - targetY) > 1e-4 ||
+        Math.abs(existing.group.position.z - targetZ) > 1e-4;
+      if (moved) {
+        existing.group.position.set(targetX, targetY, targetZ);
+      }
+      return moved;
+    }
 
     const g = new THREE.Group();
-    g.position.set(node.worldX, node.topY + 0.04, node.worldZ);
+    g.position.set(targetX, targetY, targetZ);
 
     const beam = new THREE.Mesh(this.flareBeamGeo, beamMat);
     beam.position.y = 0.6;
@@ -793,11 +1129,29 @@ export class AntiyoyThreeScene {
 
     this.flaresGroup.add(g);
     this.flareOrbs.set(id, {group: g, orb, ring, phase});
+    return true;
   }
 
-  private syncFlares(state: GameState): void {
+  private syncFlares(state: GameState): boolean {
     const desiredIds = new Set<string>();
+    const activeFlareKeys = new Set<HexKey>();
+    const activeRegKeys = new Set<HexKey>();
+
+    for (const flare of state.flares) {
+      if (flare.turnsRemaining <= 0) continue;
+      if (!this.hexNodes.has(flare.centerKey)) continue;
+      activeFlareKeys.add(flare.centerKey);
+    }
+
+    for (const reg of state.regenerators ?? []) {
+      if (reg.turnsRemaining <= 0) continue;
+      if (!this.hexNodes.has(reg.centerKey)) continue;
+      if (this.visibleHexes && !this.visibleHexes.has(reg.centerKey)) continue;
+      activeRegKeys.add(reg.centerKey);
+    }
+
     let idx = 0;
+    let changed = false;
 
     for (const flare of state.flares) {
       if (flare.turnsRemaining <= 0) continue;
@@ -805,38 +1159,55 @@ export class AntiyoyThreeScene {
       if (!node) continue;
       const id = `flare:${flare.centerKey}`;
       desiredIds.add(id);
-      this.upsertMarkerOrb(
-        id,
-        node,
-        this.materials.flareBeam,
-        this.materials.flareOrbMat,
-        this.materials.flareRingMat,
-        idx++ * 0.85,
-      );
+      const overlapsReg = activeRegKeys.has(flare.centerKey);
+      if (
+        this.upsertMarkerOrb(
+          id,
+          node,
+          this.materials.flareBeam,
+          this.materials.flareOrbMat,
+          this.materials.flareRingMat,
+          idx++ * 0.85,
+          overlapsReg ? -0.34 : 0,
+          overlapsReg ? -0.14 : 0,
+        )
+      ) {
+        changed = true;
+      }
     }
 
     for (const reg of state.regenerators ?? []) {
+      if (reg.turnsRemaining <= 0) continue;
       const node = this.hexNodes.get(reg.centerKey);
       if (!node) continue;
       if (this.visibleHexes && !this.visibleHexes.has(reg.centerKey)) continue;
       const id = `reg:${reg.centerKey}`;
       desiredIds.add(id);
-      this.upsertMarkerOrb(
-        id,
-        node,
-        this.materials.regeneratorBeam,
-        this.materials.regeneratorOrbMat,
-        this.materials.regeneratorRingMat,
-        idx++ * 0.85,
-      );
+      const overlapsFlare = activeFlareKeys.has(reg.centerKey);
+      if (
+        this.upsertMarkerOrb(
+          id,
+          node,
+          this.materials.regeneratorBeam,
+          this.materials.regeneratorOrbMat,
+          this.materials.regeneratorRingMat,
+          idx++ * 0.85,
+          overlapsFlare ? 0.34 : 0,
+          overlapsFlare ? 0.14 : 0,
+        )
+      ) {
+        changed = true;
+      }
     }
 
     for (const [id, entry] of this.flareOrbs.entries()) {
       if (!desiredIds.has(id)) {
         this.flaresGroup.remove(entry.group);
         this.flareOrbs.delete(id);
+        changed = true;
       }
     }
+    return changed;
   }
 
   public syncState(
@@ -851,9 +1222,15 @@ export class AntiyoyThreeScene {
       this.viewerFaction = viewerFaction;
     }
 
+    if (events.length === 0) {
+      // Full resync / Undo: drop any pending deferred-impact holds immediately
+      this.deferredImpactHexes.clear();
+    }
+
     const movedTargets = new Map<HexKey, GameEvent>();
     const capturedTargets = new Set<HexKey>();
     const poppedTargets = new Set<HexKey>();
+    let deferFireZoneSync = false;
 
     for (const ev of events) {
       if (ev.type === GameEventType.UNIT_MOVED && ev.toKey) {
@@ -882,10 +1259,92 @@ export class AntiyoyThreeScene {
         ev.fromKey &&
         ev.toKey
       ) {
-        this.playCatapultBoulderFx(ev.fromKey, ev.toKey);
+        const ammoType = ev.ammoType ?? CatapultAmmoType.STONE;
+        const blastRadius = getCatapultAmmoBlastRadius(ammoType);
+        const isHeavy = ev.entity === EntityType.HEAVY_CATAPULT;
+        const isBoosted = isHeavy
+          ? (ev.amount ?? 2) >= 3
+          : (ev.amount ?? 1) >= 2;
+        const fromVisible =
+          this.visibleHexes === null || this.visibleHexes.has(ev.fromKey);
+        const toVisible =
+          this.visibleHexes === null || this.visibleHexes.has(ev.toKey);
+        const canAnimateFlight =
+          fromVisible &&
+          this.hexNodes.has(ev.fromKey) &&
+          this.hexNodes.has(ev.toKey);
+
+        if (canAnimateFlight) {
+          const impactedKeys =
+            ev.path && ev.path.length > 0 ? [...ev.path] : [ev.toKey];
+          for (const ik of impactedKeys) {
+            this.deferredImpactHexes.set(
+              ik,
+              (this.deferredImpactHexes.get(ik) ?? 0) + 1,
+            );
+          }
+          if (ammoType === CatapultAmmoType.FIRE) {
+            deferFireZoneSync = true;
+          }
+          const popupNote = ev.note;
+          const targetHexKey = ev.toKey;
+          this.playCatapultProjectileFx(
+            ev.fromKey,
+            ev.toKey,
+            isHeavy,
+            isBoosted,
+            ammoType,
+            blastRadius,
+            () => {
+              this.flushDeferredImpactKeys(impactedKeys);
+              if (this.lastGameState) {
+                this.syncFireZones(this.lastGameState);
+              }
+              if (popupNote && toVisible) {
+                this.emitFloatingPopup(targetHexKey, popupNote, 'neutral');
+              }
+            },
+          );
+        } else {
+          this.playCatapultProjectileFx(
+            ev.fromKey,
+            ev.toKey,
+            isHeavy,
+            isBoosted,
+            ammoType,
+            blastRadius,
+          );
+          if (ev.note && toVisible) {
+            this.emitFloatingPopup(ev.toKey, ev.note, 'neutral');
+          }
+        }
+        continue;
       }
 
-      if (ev.toKey && ev.amount !== undefined && ev.amount !== 0) {
+      if (
+        ev.type === GameEventType.PROVINCE_MONEY_TRANSFERRED &&
+        ev.fromKey &&
+        ev.amount &&
+        ev.amount > 0
+      ) {
+        const isFromVisible =
+          this.visibleHexes === null || this.visibleHexes.has(ev.fromKey);
+        if (isFromVisible) {
+          this.emitFloatingPopup(ev.fromKey, `-${ev.amount}`, 'negative');
+        }
+      }
+
+      if (ev.type === GameEventType.FIRE_ZONE_DAMAGE && ev.toKey) {
+        const isVisible =
+          this.visibleHexes === null || this.visibleHexes.has(ev.toKey);
+        if (isVisible) {
+          this.emitFloatingPopup(
+            ev.toKey,
+            ev.note ?? 'Огонь!',
+            'negative',
+          );
+        }
+      } else if (ev.toKey && ev.amount !== undefined && ev.amount !== 0) {
         const isVisible =
           this.visibleHexes === null || this.visibleHexes.has(ev.toKey);
         if (isVisible) {
@@ -901,24 +1360,19 @@ export class AntiyoyThreeScene {
         if (isVisible) {
           this.emitFloatingPopup(ev.toKey, 'Банкротство!', 'negative');
         }
-      } else if (ev.type === GameEventType.CATAPULT_FIRED && ev.toKey && ev.note) {
-        const isVisible =
-          this.visibleHexes === null || this.visibleHexes.has(ev.toKey);
-        if (isVisible) {
-          this.emitFloatingPopup(ev.toKey, ev.note, 'neutral');
-        }
       }
     }
 
     let tilesDirty = false;
     let bordersDirty = false;
+    let figurinesChanged = false;
 
-    for (const cell of Object.values(state.cells)) {
-      const node = this.hexNodes.get(cell.key);
-      if (!node) continue;
+    for (const [key, node] of this.hexNodes.entries()) {
+      const cell = state.cells[key];
+      if (!cell) continue;
 
       const nextFogged =
-        this.visibleHexes !== null && !this.visibleHexes.has(cell.key);
+        this.visibleHexes !== null && !this.visibleHexes.has(key);
       const factionChanged = node.faction !== cell.faction;
       const fogChanged = node.isFogged !== nextFogged;
 
@@ -933,21 +1387,25 @@ export class AntiyoyThreeScene {
 
       const tpVisual =
         cell.entity === EntityType.TRADING_POST
-          ? this.resolveTradingPostVisual(state, cell.key)
+          ? this.resolveTradingPostVisual(state, key)
           : null;
       const tpChanged =
         cell.entity === EntityType.TRADING_POST &&
         (node.tradingPostPart !== (tpVisual?.part ?? null) ||
           Math.abs((node.tradingPostRotY ?? 0) - (tpVisual?.rotY ?? 0)) > 0.01);
 
+      const isDeferredImpact =
+        this.deferredImpactHexes.has(key) && !nextFogged;
       const needsRebuild =
-        node.entity !== cell.entity ||
-        tpChanged ||
-        (node.figurine !== null && capturedTargets.has(cell.key));
+        !isDeferredImpact &&
+        (node.entity !== cell.entity ||
+          tpChanged ||
+          (node.figurine !== null &&
+            (capturedTargets.has(key) || factionChanged)));
 
       if (needsRebuild) {
-        const shouldPop =
-          poppedTargets.has(cell.key) && !movedTargets.has(cell.key);
+        figurinesChanged = true;
+        const shouldPop = poppedTargets.has(key) && !movedTargets.has(key);
         this.attachFigurineToNode(
           node,
           cell.entity,
@@ -961,10 +1419,18 @@ export class AntiyoyThreeScene {
         node.figurine.group.visible = !nextFogged;
       }
 
-      const moveEvent = movedTargets.get(cell.key);
+      const moveEvent = movedTargets.get(key);
       if (moveEvent && moveEvent.fromKey && node.figurine && !nextFogged) {
         const fromNode = this.hexNodes.get(moveEvent.fromKey);
         if (fromNode) {
+          if (node.moveAnim) {
+            node.moveAnim.pause();
+            node.moveAnim = null;
+            if (node.isAnimatingMove) {
+              node.isAnimatingMove = false;
+              this.activeFxCount = Math.max(0, this.activeFxCount - 1);
+            }
+          }
           const dx = fromNode.worldX - node.worldX;
           const dz = fromNode.worldZ - node.worldZ;
           const figGroup = node.figurine.group;
@@ -972,17 +1438,18 @@ export class AntiyoyThreeScene {
           const hop = {t: 0};
           node.isAnimatingMove = true;
           this.activeFxCount++;
-          animate(hop, {
+          node.moveAnim = animate(hop, {
             t: 1,
-            duration: 300,
+            duration: 240,
             ease: 'outCubic',
             onUpdate: () => {
               const p = hop.t;
               figGroup.position.x = dx * (1 - p);
               figGroup.position.z = dz * (1 - p);
-              figGroup.position.y = node.topY + Math.sin(p * Math.PI) * 0.55;
+              figGroup.position.y = node.topY + Math.sin(p * Math.PI) * 0.52;
             },
             onComplete: () => {
+              node.moveAnim = null;
               node.isAnimatingMove = false;
               figGroup.position.set(0, node.topY, 0);
               this.activeFxCount = Math.max(0, this.activeFxCount - 1);
@@ -999,10 +1466,15 @@ export class AntiyoyThreeScene {
     if (bordersDirty) {
       this.refreshFactionBorders(state);
     }
-    this.syncFlares(state);
-    this.rebuildAnimatedNodesList();
-    this.applyHighlights(state);
-    this.markShadowsDirty();
+    const flaresChanged = this.syncFlares(state);
+    const firesChanged = deferFireZoneSync ? false : this.syncFireZones(state);
+    if (figurinesChanged || tilesDirty) {
+      this.rebuildAnimatedNodesList();
+    }
+    this.highlightsDirty = true;
+    if (tilesDirty || figurinesChanged || flaresChanged || firesChanged) {
+      this.markShadowsDirty();
+    }
   }
 
   /**
@@ -1023,11 +1495,11 @@ export class AntiyoyThreeScene {
 
     const transforms: Array<{x: number; y: number; z: number; rotY: number}> = [];
 
-    for (const cell of Object.values(state.cells)) {
-      const node = this.hexNodes.get(cell.key);
-      if (!node || node.isFogged || cell.faction === FactionId.NEUTRAL) continue;
+    for (const [key, node] of this.hexNodes.entries()) {
+      const cell = state.cells[key];
+      if (!cell || node.isFogged || cell.faction === FactionId.NEUTRAL) continue;
 
-      const neighbors = getNeighborKeys(cell.key);
+      const neighbors = getNeighborKeys(key);
       for (let dirIdx = 0; dirIdx < neighbors.length; dirIdx++) {
         const neighbor = state.cells[neighbors[dirIdx]];
         if (!neighbor || neighbor.faction !== cell.faction) {
@@ -1074,10 +1546,15 @@ export class AntiyoyThreeScene {
     state: GameState,
     highlights: InteractionHighlights,
   ): void {
+    this.lastGameState = state;
     this.selectedProvinceId = highlights.selectedProvinceId;
     this.selectedUnitKey = highlights.selectedUnitKey;
     this.reachableKeys = new Set(highlights.reachableKeys);
     this.catapultTargetKeys = new Set(highlights.catapultTargetKeys);
+    this.pendingCatapultTargetKey = highlights.pendingCatapultTargetKey ?? null;
+    this.pendingCatapultBlastKeys = new Set(
+      highlights.pendingCatapultBlastKeys ?? [],
+    );
     this.buildableKeys = new Set(highlights.buildableKeys);
     this.tradingPostPreviewKeys = new Set(
       highlights.tradingPostPreviewKeys ?? [],
@@ -1086,7 +1563,36 @@ export class AntiyoyThreeScene {
     this.landPickEligibleKeys = new Set(highlights.landPickEligibleKeys);
     this.landPickSelectedKeys = new Set(highlights.landPickSelectedKeys);
     this.visibleHexes = highlights.visibleHexes;
-    this.applyHighlights(state);
+    this.highlightsDirty = true;
+  }
+
+  private updateHoverRingPosition(): void {
+    const key = this.hoveredKey;
+    if (!key) {
+      this.hoverRingMesh.visible = false;
+      return;
+    }
+    const hasActiveOverlay =
+      key === this.selectedUnitKey ||
+      key === this.pendingCatapultTargetKey ||
+      this.pendingCatapultBlastKeys.has(key) ||
+      this.landPickSelectedKeys.has(key) ||
+      this.landPickEligibleKeys.has(key) ||
+      this.demolishKeys.has(key) ||
+      this.tradingPostPreviewKeys.has(key) ||
+      this.buildableKeys.has(key) ||
+      this.reachableKeys.has(key);
+    if (hasActiveOverlay) {
+      this.hoverRingMesh.visible = false;
+      return;
+    }
+    const node = this.hexNodes.get(key);
+    if (!node) {
+      this.hoverRingMesh.visible = false;
+      return;
+    }
+    this.hoverRingMesh.position.set(node.worldX, node.topY + 0.056, node.worldZ);
+    this.hoverRingMesh.visible = true;
   }
 
   /**
@@ -1164,6 +1670,20 @@ export class AntiyoyThreeScene {
           this.materials.highlightBuyLandFill,
           true,
         );
+      } else if (key === this.pendingCatapultTargetKey) {
+        pushHighlight(
+          this.materials.highlightBlastCenter,
+          node,
+          this.materials.highlightBlastFill,
+          true,
+        );
+      } else if (this.pendingCatapultBlastKeys.has(key)) {
+        pushHighlight(
+          this.materials.highlightBlast,
+          node,
+          this.materials.highlightBlastFill,
+          true,
+        );
       } else if (key === this.selectedUnitKey) {
         pushHighlight(
           this.materials.highlightSelect,
@@ -1172,12 +1692,26 @@ export class AntiyoyThreeScene {
           true,
         );
       } else if (this.catapultTargetKeys.has(key)) {
-        pushHighlight(
-          this.materials.highlightCatapult,
-          node,
-          this.materials.highlightCatapultFill,
-          true,
-        );
+        const isPriorityTarget =
+          isTree(cell.entity) ||
+          (cell.faction !== selUnitFaction &&
+            cell.faction !== FactionId.NEUTRAL &&
+            cell.entity !== EntityType.NONE &&
+            cell.entity !== EntityType.GRAVE);
+        if (isPriorityTarget) {
+          pushHighlight(
+            this.materials.highlightCatapult,
+            node,
+            this.materials.highlightCatapultFill,
+            true,
+          );
+        } else {
+          pushToBucket(
+            fillBuckets,
+            this.materials.highlightCatapultRangeFill,
+            node,
+          );
+        }
       } else if (this.demolishKeys.has(key)) {
         pushHighlight(
           this.materials.highlightDemolish,
@@ -1214,8 +1748,6 @@ export class AntiyoyThreeScene {
             : this.materials.highlightMoveFill,
           true,
         );
-      } else if (key === this.hoveredKey) {
-        pushHighlight(this.materials.highlightHover, node, undefined, false);
       }
     }
 
@@ -1305,6 +1837,8 @@ export class AntiyoyThreeScene {
       hlInst.updateMatrix();
       this.overlaysGroup.add(hlInst);
     }
+
+    this.updateHoverRingPosition();
   }
 
   private emitFloatingPopup(
@@ -1478,6 +2012,7 @@ export class AntiyoyThreeScene {
     centerKey: HexKey,
     radius: number,
     kind: CoverageAreaKind,
+    minRadius = 0,
   ): void {
     this.clearActivePulse();
     if (!this.hexNodes.has(centerKey)) return;
@@ -1523,20 +2058,35 @@ export class AntiyoyThreeScene {
       if (ring0.length > 0) ringsByDist.set(0, ring0);
       if (ring1.length > 0) ringsByDist.set(1, ring1);
     } else {
+      const effectiveMin =
+        kind === 'catapult'
+          ? minRadius > 0
+            ? minRadius
+            : CATAPULT_MIN_RANGE
+          : minRadius;
+      const span = Math.max(1, radius - effectiveMin + 1);
+      const maxBands = 6;
+
       for (const [key, node] of this.hexNodes.entries()) {
         const dist = hexDistance(centerCoord, parseHexKey(key));
-        if (dist > radius) continue;
-        // Catapult bombardment range starts at 2 (never hits adjacent hexes) and must not overlap movement hexes
+        if (dist > radius || dist < effectiveMin) continue;
+        // Catapult bombardment range must not overlap movement hexes
         if (kind === 'catapult') {
-          if (dist < CATAPULT_MIN_RANGE) continue;
           if (this.selectedUnitKey === centerKey && this.reachableKeys.has(key)) {
             continue;
           }
         }
-        let arr = ringsByDist.get(dist);
+        const band =
+          span > maxBands
+            ? Math.min(
+                maxBands - 1,
+                Math.floor(((dist - effectiveMin) * maxBands) / span),
+              )
+            : dist - effectiveMin;
+        let arr = ringsByDist.get(band);
         if (!arr) {
           arr = [];
-          ringsByDist.set(dist, arr);
+          ringsByDist.set(band, arr);
         }
         arr.push(node);
       }
@@ -1954,6 +2504,7 @@ export class AntiyoyThreeScene {
     const hitKey = this.pickHexAtClientPoint(e.clientX, e.clientY);
     if (hitKey !== this.hoveredKey) {
       this.hoveredKey = hitKey;
+      this.updateHoverRingPosition();
       this.renderer.domElement.style.cursor = hitKey ? 'pointer' : 'grab';
       this.callbacks.onHexHover(hitKey);
     }
@@ -2128,6 +2679,21 @@ export class AntiyoyThreeScene {
         ring.position.y = y;
       }
 
+      // Gently flicker active fire-zone flames
+      for (const {flames, phase} of this.fireZoneNodes.values()) {
+        for (let i = 0; i < flames.length; i++) {
+          const f = flames[i];
+          const flicker = 0.8 + Math.sin(elapsed * 9.5 + phase + i * 2.1) * 0.28;
+          f.scale.y = flicker;
+          f.rotation.y = elapsed * 1.8 + phase + i;
+        }
+      }
+
+      if (this.highlightsDirty && this.lastGameState) {
+        this.highlightsDirty = false;
+        this.applyHighlights(this.lastGameState);
+      }
+
       // Throttled shadow update ONLY during active combat/move FX (~22 Hz)
       if (!this.isSoftwareGl && this.activeFxCount > 0) {
         const now = performance.now();
@@ -2176,6 +2742,9 @@ export class AntiyoyThreeScene {
     this.pulseDiscGeo.dispose();
     this.borderBarGeo.dispose();
     this.boulderGeo.dispose();
+    this.arrowShaftGeo.dispose();
+    this.fireballGeo.dispose();
+    this.fireFlameGeo.dispose();
     this.flareBeamGeo.dispose();
     this.flareOrbGeo.dispose();
     this.flareRingGeo.dispose();

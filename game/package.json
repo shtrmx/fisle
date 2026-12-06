@@ -1,12 +1,12 @@
 {
   "name": "fisle-game",
   "private": true,
-  "version": "0.2.6",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "DEV_SERVER=1 tsx server.ts",
     "start": "node server.ts",
-    "build": "vite build && esbuild server/roomManager.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/roomManager.mjs",
+    "build": "vite build && esbuild server/roomManager.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/roomManager.mjs && esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/server.mjs",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"

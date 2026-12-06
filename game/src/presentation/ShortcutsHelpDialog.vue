@@ -3,6 +3,7 @@ import {
   Castle,
   Coins,
   Compass,
+  Crosshair,
   Keyboard,
   LayoutGrid,
   Play,
@@ -22,6 +23,8 @@ function iconForGroup(id: ShortcutGroup['id']) {
   switch (id) {
     case 'units':
       return Swords;
+    case 'siege':
+      return Crosshair;
     case 'economy':
       return Coins;
     case 'defense':

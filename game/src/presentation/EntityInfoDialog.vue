@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, type Component } from 'vue';
 import {
+  CircleDot,
   Clock,
   Coins,
   Crosshair,
   Eye,
+  Flame,
   Footprints,
   Hexagon,
   RotateCcw,
@@ -15,18 +17,26 @@ import {
   TrendingUp,
 } from 'lucide-vue-next';
 import {
+  CatapultAmmoType,
   EntityType,
   FactionId,
   type PurchasableEntity,
 } from '@/domain/game/types';
 import {
+  CATAPULT_AMMO_META,
   CATAPULT_MIN_RANGE,
   CATAPULT_RANGE,
+  CATAPULT_REGENERATOR_DAMAGE_BONUS,
   ENTITY_META,
   FARM_COST_STEP,
+  FIRE_ZONE_TICK_DAMAGE,
+  FIRE_ZONE_TOWN_GOLD_LOSS,
   FLARE_COST,
   FLARE_DURATION_TURNS,
   FLARE_RADIUS,
+  HEAVY_CATAPULT_MIN_RANGE,
+  HEAVY_CATAPULT_RANGE,
+  MAX_UNIT_MOVE_STEPS,
   REGENERATOR_COST,
   REGENERATOR_DURATION_TURNS,
   REGENERATOR_FARM_BONUS,
@@ -37,9 +47,21 @@ import {
   TRADING_POST_COST_STEP,
   TRADING_POST_FARM_SYNERGY,
   TRADING_POST_HEX_COUNT,
+  getCatapultAmmoBlastRadius,
+  getCatapultAmmoRange,
+  getCatapultBaseDamage,
+  getCatapultMoveSteps,
+  getCatapultRange,
+  getEffectiveCatapultAmmoDamage,
+  isCatapult,
+  isInfantryUnit,
 } from '@/domain/game/rules';
 import { useGameStore } from '@/application/stores/useGameStore';
-import type { PreviewToolId } from '@/infrastructure/three/figurinePreviewRenderer';
+import {
+  isAmmoPreviewId,
+  type AmmoPreviewId,
+  type PreviewToolId,
+} from '@/infrastructure/three/figurinePreviewRenderer';
 import FigurineCanvas3D from '@/presentation/FigurineCanvas3D.vue';
 import ModalDialog from '@/components/ui/dialog/ModalDialog.vue';
 import { Button } from '@/components/ui/button';
@@ -75,15 +97,26 @@ interface DetailedToolInfo {
   rows: CharacteristicRow[];
 }
 
+function ammoPreviewToType(tool: AmmoPreviewId): CatapultAmmoType {
+  if (tool === 'AMMO_ARROWS') return CatapultAmmoType.ARROWS;
+  if (tool === 'AMMO_FIRE') return CatapultAmmoType.FIRE;
+  return CatapultAmmoType.STONE;
+}
+
 function getCategoryLabel(tool: PreviewToolId): string {
+  if (isAmmoPreviewId(tool)) {
+    return 'Боеприпас осады';
+  }
   if (
     tool === EntityType.PEASANT ||
     tool === EntityType.SPEARMAN ||
     tool === EntityType.BARON ||
-    tool === EntityType.KNIGHT ||
-    tool === EntityType.CATAPULT
+    tool === EntityType.KNIGHT
   ) {
     return 'Юнит';
+  }
+  if (tool === EntityType.CATAPULT || tool === EntityType.HEAVY_CATAPULT) {
+    return 'Осада и артиллерия';
   }
   if (tool === EntityType.FARM || tool === EntityType.TRADING_POST) {
     return 'Прибыль и экономика';
@@ -105,7 +138,9 @@ function getMechanicsNote(tool: PreviewToolId): string | null {
     case EntityType.KNIGHT:
       return 'Максимальный ранг пехоты — пробивает даже крепкие цитадели (защита 3).';
     case EntityType.CATAPULT:
-      return `Стреляет только по видимым целям на дистанции ${CATAPULT_MIN_RANGE}–${CATAPULT_RANGE} гексов. Не атакует соседние клетки (дистанция 1) и уязвима в ближнем бою.`;
+      return `Каждый выстрел стоит золота: Камень (6 з., 1 цель, дальность ${CATAPULT_MIN_RANGE}–${CATAPULT_RANGE}, урон 1, +${CATAPULT_REGENERATOR_DAMAGE_BONUS} с Регенератором) или Стрелы (14 з., область R=2, урон 1 по пехоте и лёгким постройкам). Можно стрелять по любым клеткам для расчистки деревьев; свои постройки/юниты и дружественные/нейтральные страны не получают урона. На катапульту ставится апгрейд «Осадный требушет».`;
+    case EntityType.HEAVY_CATAPULT:
+      return `Стационарное улучшение поверх Катапульты (не двигается, слепая зона 3 гекса). 3 типа снарядов: Камень (6 з., ${HEAVY_CATAPULT_MIN_RANGE}–${HEAVY_CATAPULT_RANGE} г., урон 2, +1 с Регенератором), Стрелы (14 з., 4–10 г., область R=2) и Огонь (34 з., 4–8 г., область R=3, по 1 урона каждый ход на протяжении 3 ходов). Выстрелы расчищают деревья, но не наносят урона своим постройкам/юнитам и дружественным/нейтральным странам.`;
     case EntityType.FARM:
       return `Строится рядом со столицей, другой фермой или торговым посадом. Каждая новая ферма в провинции дороже на +${FARM_COST_STEP} золота. Соседние с посадом фермы дают дополнительную синергию +${TRADING_POST_FARM_SYNERGY} золота.`;
     case EntityType.TRADING_POST:
@@ -117,11 +152,17 @@ function getMechanicsNote(tool: PreviewToolId): string | null {
     case EntityType.BEACON:
       return 'Обеспечивает постоянный обзор в радиусе 5 гексов сквозь туман войны, но не даёт боевой защиты.';
     case 'FLARE':
-      return `Мгновенно освещает выбранную область радиусом ${FLARE_RADIUS} гексов на ${FLARE_DURATION_TURNS} хода для всех игроков — помогает разведывать тыл соперника и наводить катапульты.`;
+      return `Мгновенно освещает выбранную область радиусом ${FLARE_RADIUS} гексов на ${FLARE_DURATION_TURNS} хода для всех игроков — помогает разведывать тыл соперника и наводить катапульты и требушеты.`;
     case 'REGENERATOR':
-      return `Устанавливается на свободную клетку провинции. Усиливает ваши фермы (+${REGENERATOR_FARM_BONUS} золота) и всех ваших юнитов (+${REGENERATOR_STRENGTH_BONUS} к силе) в радиусе ${REGENERATOR_RADIUS} гексов на ${REGENERATOR_DURATION_TURNS} хода.`;
+      return `Устанавливается на клетку провинции. Усиливает ваши фермы (+${REGENERATOR_FARM_BONUS} золота), пехоту (+${REGENERATOR_STRENGTH_BONUS} к силе) и увеличивает урон катапульт и требушетов на +${CATAPULT_REGENERATOR_DAMAGE_BONUS} в радиусе ${REGENERATOR_RADIUS} гексов на ${REGENERATOR_DURATION_TURNS} хода.`;
     case 'DEMOLISH':
       return 'Освобождает гекс и снимает содержание с устаревших построек. Возвращает 25% от текущей стоимости аналогичной постройки. Столицу снести нельзя.';
+    case 'AMMO_STONE':
+      return `Тяжёлый прицельный выстрел по 1 клетке с максимальной пробивной силой. Пробивает крепкие башни и столицы, расчищает деревья. В радиусе Регенератора наносит на +${CATAPULT_REGENERATOR_DAMAGE_BONUS} больше урона. Не задевает дружественные и нейтральные страны.`;
+    case 'AMMO_ARROWS':
+      return 'Залп по площади радиусом 2 гекса — вычищает пехоту, фермы, обычные башни и деревья. Урон ниже, чем у камня, и не пробивает крепкие цитадели. Свои постройки/юниты и дружественные/нейтральные страны не получают урона.';
+    case 'AMMO_FIRE':
+      return `Доступен только Осадному требушету (дальность 4–8). Поджигает область радиусом 3 гекса: наносит ${FIRE_ZONE_TICK_DAMAGE} ед. урона сразу при попадании и ещё по ${FIRE_ZONE_TICK_DAMAGE} ед. в начале каждого следующего хода (всего 3 хода; столица теряет −${FIRE_ZONE_TOWN_GOLD_LOSS} золота за тик), а также расчищает деревья. Не наносит урона своим постройкам/юнитам и дружественным/нейтральным странам.`;
     default:
       return null;
   }
@@ -135,6 +176,98 @@ const details = computed<DetailedToolInfo | null>(() => {
   const money = store.selectedProvince?.money ?? 0;
   const category = getCategoryLabel(tool);
   const mechanicsNote = getMechanicsNote(tool);
+
+  if (isAmmoPreviewId(tool)) {
+    const ammoType = ammoPreviewToType(tool);
+    const meta = CATAPULT_AMMO_META[ammoType];
+    const selectedCat = store.selectedCatapultCell;
+    const launcherEntity =
+      ammoType === CatapultAmmoType.FIRE
+        ? EntityType.HEAVY_CATAPULT
+        : selectedCat?.entity ?? EntityType.HEAVY_CATAPULT;
+    const range = getCatapultAmmoRange(launcherEntity, ammoType);
+    const blindZone = Math.max(0, range.min - 1);
+    const blastRadius = getCatapultAmmoBlastRadius(ammoType);
+    const provMoney = selectedCat?.provinceId
+      ? (store.gameState.provinces[selectedCat.provinceId]?.money ?? money)
+      : money;
+    const affordable = provMoney >= meta.cost;
+
+    const currentDamage = selectedCat
+      ? getEffectiveCatapultAmmoDamage(
+          store.gameState,
+          selectedCat.faction,
+          launcherEntity,
+          selectedCat.key,
+          ammoType,
+        )
+      : ammoType === CatapultAmmoType.FIRE
+        ? FIRE_ZONE_TICK_DAMAGE
+        : ammoType === CatapultAmmoType.ARROWS
+          ? 1
+          : getCatapultBaseDamage(launcherEntity);
+
+    const rows: CharacteristicRow[] = [
+      {
+        key: 'cost',
+        label: 'Стоимость выстрела',
+        value: `${meta.cost} золота`,
+        icon: Coins,
+        tone: affordable ? 'gold' : 'rose',
+      },
+      {
+        key: 'damage',
+        label: ammoType === CatapultAmmoType.FIRE ? 'Урон за ход' : 'Урон',
+        value:
+          ammoType === CatapultAmmoType.FIRE
+            ? `${FIRE_ZONE_TICK_DAMAGE} / ход (×${meta.durationTurns})`
+            : `${currentDamage}`,
+        icon: ammoType === CatapultAmmoType.FIRE ? Flame : Swords,
+        tone: 'gold',
+      },
+      {
+        key: 'range',
+        label: 'Дальность стрельбы',
+        value: `${range.min}–${range.max} (слепая ${blindZone})`,
+        icon: Crosshair,
+        tone: 'sky',
+      },
+      {
+        key: 'area',
+        label: 'Область поражения',
+        value: blastRadius > 0 ? `Радиус ${blastRadius} гекса` : '1 гекс (точечно)',
+        icon: CircleDot,
+        tone: blastRadius > 0 ? 'gold' : 'default',
+      },
+    ];
+
+    if (meta.durationTurns > 1) {
+      rows.push({
+        key: 'duration',
+        label: 'Длительность горения',
+        value: `${meta.durationTurns} хода`,
+        icon: Clock,
+        tone: 'rose',
+      });
+    }
+
+    rows.push({
+      key: 'launcher',
+      label: 'Доступно для',
+      value: meta.heavyOnly ? 'Только требушет' : 'Катапульта и требушет',
+      icon: Shield,
+    });
+
+    return {
+      title: `Снаряд: ${meta.label}`,
+      category,
+      description: meta.description,
+      mechanicsNote,
+      costText: `${meta.cost} золота`,
+      costTone: affordable ? 'gold' : 'rose',
+      rows,
+    };
+  }
 
   if (tool === 'FLARE') {
     const affordable = money >= FLARE_COST;
@@ -204,9 +337,16 @@ const details = computed<DetailedToolInfo | null>(() => {
         },
         {
           key: 'str-bonus',
-          label: 'Бонус силы юнитов',
+          label: 'Бонус силы пехоты',
           value: `+${REGENERATOR_STRENGTH_BONUS} к силе`,
           icon: Swords,
+          tone: 'emerald',
+        },
+        {
+          key: 'siege-bonus',
+          label: 'Урон катапульт и требушетов',
+          value: `+${CATAPULT_REGENERATOR_DAMAGE_BONUS} к урону`,
+          icon: Crosshair,
           tone: 'emerald',
         },
         {
@@ -309,7 +449,27 @@ const details = computed<DetailedToolInfo | null>(() => {
     });
   }
 
-  if (meta.strength > 0) {
+  if (isCatapult(entity)) {
+    const baseDmg = getCatapultBaseDamage(entity);
+    const range = getCatapultRange(entity);
+    const blindZone = Math.max(0, range.min - 1);
+    rows.push(
+      {
+        key: 'damage',
+        label: 'Урон выстрела',
+        value: `${baseDmg} (+${CATAPULT_REGENERATOR_DAMAGE_BONUS} с реген. = ${baseDmg + CATAPULT_REGENERATOR_DAMAGE_BONUS})`,
+        icon: Swords,
+        tone: 'gold',
+      },
+      {
+        key: 'range',
+        label: 'Дальность обстрела',
+        value: `${range.min}–${range.max} (слепая ${blindZone})`,
+        icon: Crosshair,
+        tone: 'gold',
+      },
+    );
+  } else if (meta.strength > 0) {
     rows.push({
       key: 'strength',
       label: 'Сила атаки',
@@ -336,22 +496,25 @@ const details = computed<DetailedToolInfo | null>(() => {
     tone: meta.upkeep > 0 ? 'rose' : 'default',
   });
 
-  if (meta.moveRange > 0) {
+  const moveRange = isInfantryUnit(entity)
+    ? MAX_UNIT_MOVE_STEPS
+    : isCatapult(entity)
+      ? getCatapultMoveSteps(entity)
+      : 0;
+  if (moveRange > 0) {
     rows.push({
       key: 'move',
       label: 'Дальность хода',
-      value: `${meta.moveRange} ${meta.moveRange === 1 ? 'гекс' : 'гекса'}`,
+      value: `${moveRange} ${moveRange === 1 ? 'гекс' : 'гекса'}`,
       icon: Footprints,
     });
-  }
-
-  if (entity === EntityType.CATAPULT) {
+  } else if (isCatapult(entity)) {
     rows.push({
-      key: 'range',
-      label: 'Дальность обстрела',
-      value: `${CATAPULT_MIN_RANGE}–${CATAPULT_RANGE} гекса`,
-      icon: Crosshair,
-      tone: 'gold',
+      key: 'move',
+      label: 'Перемещение',
+      value: 'Неподвижен',
+      icon: Footprints,
+      tone: 'rose',
     });
   }
 
@@ -387,7 +550,7 @@ const details = computed<DetailedToolInfo | null>(() => {
 
         <div class="flex-1 min-w-0 space-y-2 text-center sm:text-left">
           <div class="flex flex-wrap items-center justify-center sm:justify-between gap-2">
-            <span class="text-[11px] font-semiboldtracking-wider text-muted-foreground">
+            <span class="text-[11px] font-semibold tracking-wider text-muted-foreground">
               {{ details.category }}
             </span>
 
@@ -412,7 +575,7 @@ const details = computed<DetailedToolInfo | null>(() => {
 
       <!-- Full Text-Labeled Characteristics Grid -->
       <div class="space-y-2">
-        <h3 class="text-xs font-semiboldtracking-wider text-muted-foreground">
+        <h3 class="text-xs font-semibold tracking-wider text-muted-foreground">
           Характеристики
         </h3>
 

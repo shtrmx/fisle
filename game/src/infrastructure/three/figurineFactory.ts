@@ -11,7 +11,7 @@ export interface FigurineHandle {
 }
 
 export class FigurineFactory {
-  private readonly geos: THREE.BufferGeometry[] = [];
+  private readonly geoCache = new Map<string, THREE.BufferGeometry>();
 
   private readonly unitPlinthGeo: THREE.CylinderGeometry;
   private readonly unitRimGeo: THREE.TorusGeometry;
@@ -29,25 +29,73 @@ export class FigurineFactory {
   private readonly palmCocoGeo: THREE.SphereGeometry;
 
   constructor(private readonly mats: TabletopMaterialLibrary) {
-    this.unitPlinthGeo = this.track(new THREE.CylinderGeometry(0.32, 0.36, 0.08, 20));
-    this.unitRimGeo = this.track(new THREE.TorusGeometry(0.33, 0.025, 8, 24));
-    this.towerBaseGeo = this.track(new THREE.CylinderGeometry(0.42, 0.48, 0.14, 8));
-    this.towerShaftGeo = this.track(new THREE.CylinderGeometry(0.28, 0.34, 0.72, 10));
-    this.crenelGeo = this.track(new THREE.BoxGeometry(0.11, 0.12, 0.11));
-    this.pineTier1Geo = this.track(new THREE.ConeGeometry(0.38, 0.46, 7));
-    this.pineTier2Geo = this.track(new THREE.ConeGeometry(0.3, 0.42, 7));
-    this.pineTier3Geo = this.track(new THREE.ConeGeometry(0.2, 0.36, 7));
-    this.trunkGeo = this.track(new THREE.CylinderGeometry(0.06, 0.09, 0.24, 7));
-    this.palmBaseGeo = this.track(new THREE.CylinderGeometry(0.13, 0.17, 0.05, 8));
-    this.palmSegGeo = this.track(new THREE.CylinderGeometry(0.058, 0.082, 0.28, 7));
-    this.palmFrondInnerGeo = this.track(new THREE.BoxGeometry(0.15, 0.032, 0.27));
-    this.palmFrondTipGeo = this.track(new THREE.BoxGeometry(0.11, 0.026, 0.23));
-    this.palmCocoGeo = this.track(new THREE.SphereGeometry(0.048, 8, 8));
+    this.unitPlinthGeo = this.cachedGeo(
+      'unitPlinth',
+      () => new THREE.CylinderGeometry(0.32, 0.36, 0.08, 20),
+    );
+    this.unitRimGeo = this.cachedGeo(
+      'unitRim',
+      () => new THREE.TorusGeometry(0.33, 0.025, 8, 24),
+    );
+    this.towerBaseGeo = this.cachedGeo(
+      'towerBase',
+      () => new THREE.CylinderGeometry(0.42, 0.48, 0.14, 8),
+    );
+    this.towerShaftGeo = this.cachedGeo(
+      'towerShaft',
+      () => new THREE.CylinderGeometry(0.28, 0.34, 0.72, 10),
+    );
+    this.crenelGeo = this.cachedGeo(
+      'crenel',
+      () => new THREE.BoxGeometry(0.11, 0.12, 0.11),
+    );
+    this.pineTier1Geo = this.cachedGeo(
+      'pine1',
+      () => new THREE.ConeGeometry(0.38, 0.46, 7),
+    );
+    this.pineTier2Geo = this.cachedGeo(
+      'pine2',
+      () => new THREE.ConeGeometry(0.3, 0.42, 7),
+    );
+    this.pineTier3Geo = this.cachedGeo(
+      'pine3',
+      () => new THREE.ConeGeometry(0.2, 0.36, 7),
+    );
+    this.trunkGeo = this.cachedGeo(
+      'trunk',
+      () => new THREE.CylinderGeometry(0.06, 0.09, 0.24, 7),
+    );
+    this.palmBaseGeo = this.cachedGeo(
+      'palmBase',
+      () => new THREE.CylinderGeometry(0.13, 0.17, 0.05, 8),
+    );
+    this.palmSegGeo = this.cachedGeo(
+      'palmSeg',
+      () => new THREE.CylinderGeometry(0.058, 0.082, 0.28, 7),
+    );
+    this.palmFrondInnerGeo = this.cachedGeo(
+      'palmFrondInner',
+      () => new THREE.BoxGeometry(0.15, 0.032, 0.27),
+    );
+    this.palmFrondTipGeo = this.cachedGeo(
+      'palmFrondTip',
+      () => new THREE.BoxGeometry(0.11, 0.026, 0.23),
+    );
+    this.palmCocoGeo = this.cachedGeo(
+      'palmCoco',
+      () => new THREE.SphereGeometry(0.048, 8, 8),
+    );
   }
 
-  private track<T extends THREE.BufferGeometry>(g: T): T {
-    this.geos.push(g);
-    return g;
+  private cachedGeo<T extends THREE.BufferGeometry>(
+    key: string,
+    factory: () => T,
+  ): T {
+    const existing = this.geoCache.get(key);
+    if (existing) return existing as T;
+    const created = factory();
+    this.geoCache.set(key, created);
+    return created;
   }
 
   private makeMesh(
@@ -89,6 +137,8 @@ export class FigurineFactory {
         return this.createKnight(faction);
       case EntityType.CATAPULT:
         return this.createCatapult(faction);
+      case EntityType.HEAVY_CATAPULT:
+        return this.createHeavyCatapult(faction);
       case EntityType.PINE:
         return this.createPine(variationSeed);
       case EntityType.PALM:
@@ -105,21 +155,21 @@ export class FigurineFactory {
     const bannerMat = this.mats.bannerByFaction[faction];
 
     const plinth = this.makeMesh(
-      this.track(new THREE.CylinderGeometry(0.56, 0.62, 0.12, 6)),
+      this.cachedGeo('th_plinth', () => new THREE.CylinderGeometry(0.56, 0.62, 0.12, 6)),
       this.mats.stoneDark,
     );
     plinth.position.y = 0.06;
     group.add(plinth);
 
     const hall = this.makeMesh(
-      this.track(new THREE.BoxGeometry(0.56, 0.42, 0.48)),
+      this.cachedGeo('th_hall', () => new THREE.BoxGeometry(0.56, 0.42, 0.48)),
       this.mats.stoneLight,
     );
     hall.position.set(-0.04, 0.33, 0);
     group.add(hall);
 
     const roof = this.makeMesh(
-      this.track(new THREE.ConeGeometry(0.46, 0.36, 4)),
+      this.cachedGeo('th_roof', () => new THREE.ConeGeometry(0.46, 0.36, 4)),
       this.mats.roofTerracotta,
     );
     roof.rotation.y = Math.PI / 4;
@@ -127,14 +177,14 @@ export class FigurineFactory {
     group.add(roof);
 
     const belfry = this.makeMesh(
-      this.track(new THREE.BoxGeometry(0.24, 0.64, 0.24)),
+      this.cachedGeo('th_belfry', () => new THREE.BoxGeometry(0.24, 0.64, 0.24)),
       this.mats.stoneLight,
     );
     belfry.position.set(0.24, 0.44, -0.14);
     group.add(belfry);
 
     const spire = this.makeMesh(
-      this.track(new THREE.ConeGeometry(0.19, 0.28, 4)),
+      this.cachedGeo('th_spire', () => new THREE.ConeGeometry(0.19, 0.28, 4)),
       bannerMat,
     );
     spire.rotation.y = Math.PI / 4;
@@ -142,7 +192,7 @@ export class FigurineFactory {
     group.add(spire);
 
     const door = this.makeMesh(
-      this.track(new THREE.BoxGeometry(0.16, 0.22, 0.05)),
+      this.cachedGeo('th_door', () => new THREE.BoxGeometry(0.16, 0.22, 0.05)),
       this.mats.woodDark,
       false,
     );
@@ -150,7 +200,7 @@ export class FigurineFactory {
     group.add(door);
 
     const pole = this.makeMesh(
-      this.track(new THREE.CylinderGeometry(0.015, 0.018, 0.42, 6)),
+      this.cachedGeo('th_pole', () => new THREE.CylinderGeometry(0.015, 0.018, 0.42, 6)),
       this.mats.brassBurnished,
     );
     pole.position.set(0.24, 1.18, -0.14);
@@ -159,7 +209,7 @@ export class FigurineFactory {
     const flagPivot = new THREE.Group();
     flagPivot.position.set(0.24, 1.32, -0.14);
     const flag = this.makeMesh(
-      this.track(new THREE.BoxGeometry(0.26, 0.13, 0.025)),
+      this.cachedGeo('th_flag', () => new THREE.BoxGeometry(0.26, 0.13, 0.025)),
       bannerMat,
     );
     flag.position.x = 0.13;
@@ -174,31 +224,28 @@ export class FigurineFactory {
     const bannerMat = this.mats.bannerByFaction[faction];
 
     const soil = this.makeMesh(
-      this.track(new THREE.CylinderGeometry(0.55, 0.58, 0.05, 6)),
+      this.cachedGeo('farm_soil', () => new THREE.CylinderGeometry(0.55, 0.58, 0.05, 6)),
       this.mats.soilDark,
     );
     soil.position.y = 0.025;
     group.add(soil);
 
+    const rowGeo = this.cachedGeo('farm_row', () => new THREE.BoxGeometry(0.56, 0.07, 0.09));
     for (let i = -1; i <= 1; i++) {
-      const row = this.makeMesh(
-        this.track(new THREE.BoxGeometry(0.56, 0.07, 0.09)),
-        this.mats.hayGold,
-        false,
-      );
+      const row = this.makeMesh(rowGeo, this.mats.hayGold, false);
       row.position.set(-0.05, 0.08, 0.22 + i * 0.12);
       group.add(row);
     }
 
     const millBody = this.makeMesh(
-      this.track(new THREE.CylinderGeometry(0.15, 0.23, 0.56, 8)),
+      this.cachedGeo('farm_mill', () => new THREE.CylinderGeometry(0.15, 0.23, 0.56, 8)),
       this.mats.ivoryPawn,
     );
     millBody.position.set(0.14, 0.32, -0.16);
     group.add(millBody);
 
     const millCap = this.makeMesh(
-      this.track(new THREE.ConeGeometry(0.18, 0.2, 8)),
+      this.cachedGeo('farm_cap', () => new THREE.ConeGeometry(0.18, 0.2, 8)),
       bannerMat,
     );
     millCap.position.set(0.14, 0.7, -0.16);
@@ -207,13 +254,13 @@ export class FigurineFactory {
     const rotor = new THREE.Group();
     rotor.position.set(0.14, 0.54, 0.02);
     const hub = this.makeMesh(
-      this.track(new THREE.CylinderGeometry(0.04, 0.04, 0.08, 8)),
+      this.cachedGeo('farm_hub', () => new THREE.CylinderGeometry(0.04, 0.04, 0.08, 8)),
       this.mats.woodDark,
     );
     hub.rotation.x = Math.PI / 2;
     rotor.add(hub);
 
-    const bladeGeo = this.track(new THREE.BoxGeometry(0.11, 0.42, 0.024));
+    const bladeGeo = this.cachedGeo('farm_blade', () => new THREE.BoxGeometry(0.11, 0.42, 0.024));
     for (let i = 0; i < 4; i++) {
       const blade = this.makeMesh(bladeGeo, this.mats.woodWarm);
       const angle = (i * Math.PI) / 2;
@@ -224,7 +271,7 @@ export class FigurineFactory {
     group.add(rotor);
 
     const bale = this.makeMesh(
-      this.track(new THREE.CylinderGeometry(0.11, 0.11, 0.2, 10)),
+      this.cachedGeo('farm_bale', () => new THREE.CylinderGeometry(0.11, 0.11, 0.2, 10)),
       this.mats.hayGold,
     );
     bale.rotation.z = Math.PI / 2;
@@ -253,47 +300,44 @@ export class FigurineFactory {
     const group = new THREE.Group();
     const bannerMat = this.mats.bannerByFaction[faction];
 
-    // 1. Cobble hexagonal market plinth
     const plinth = this.makeMesh(
-      this.track(new THREE.CylinderGeometry(0.58, 0.62, 0.08, 6)),
+      this.cachedGeo('tp_bell_plinth', () => new THREE.CylinderGeometry(0.58, 0.62, 0.08, 6)),
       this.mats.stoneDark,
     );
     plinth.position.y = 0.04;
     group.add(plinth);
 
     const plazaPad = this.makeMesh(
-      this.track(new THREE.CylinderGeometry(0.46, 0.48, 0.04, 6)),
+      this.cachedGeo('tp_bell_pad', () => new THREE.CylinderGeometry(0.46, 0.48, 0.04, 6)),
       this.mats.stoneLight,
       false,
     );
     plazaPad.position.y = 0.09;
     group.add(plazaPad);
 
-    // 2. Lower stone tower body with timber arch door
     const lowerShaft = this.makeMesh(
-      this.track(new THREE.BoxGeometry(0.38, 0.56, 0.38)),
+      this.cachedGeo('tp_bell_shaft', () => new THREE.BoxGeometry(0.38, 0.56, 0.38)),
       this.mats.stoneLight,
     );
     lowerShaft.position.set(0, 0.38, -0.06);
     group.add(lowerShaft);
 
     const trimRing = this.makeMesh(
-      this.track(new THREE.BoxGeometry(0.44, 0.06, 0.44)),
+      this.cachedGeo('tp_bell_trim', () => new THREE.BoxGeometry(0.44, 0.06, 0.44)),
       this.mats.stoneDark,
     );
     trimRing.position.set(0, 0.67, -0.06);
     group.add(trimRing);
 
     const archDoor = this.makeMesh(
-      this.track(new THREE.BoxGeometry(0.14, 0.24, 0.04)),
+      this.cachedGeo('tp_bell_door', () => new THREE.BoxGeometry(0.14, 0.24, 0.04)),
       this.mats.woodDark,
       false,
     );
     archDoor.position.set(0, 0.23, 0.14);
     group.add(archDoor);
 
-    // 3. Open belfry chamber (4 corner pillars + hanging brass bell)
-    const pillarGeo = this.track(new THREE.BoxGeometry(0.065, 0.34, 0.065));
+    const pillarGeo = this.cachedGeo('tp_bell_pillar', () => new THREE.BoxGeometry(0.065, 0.34, 0.065));
     const pillarOffsets = [
       [-0.145, -0.205],
       [0.145, -0.205],
@@ -307,36 +351,35 @@ export class FigurineFactory {
     }
 
     const bellCrossbar = this.makeMesh(
-      this.track(new THREE.BoxGeometry(0.32, 0.045, 0.06)),
+      this.cachedGeo('tp_bell_bar', () => new THREE.BoxGeometry(0.32, 0.045, 0.06)),
       this.mats.woodWarm,
     );
     bellCrossbar.position.set(0, 0.99, -0.06);
     group.add(bellCrossbar);
 
     const bellBody = this.makeMesh(
-      this.track(new THREE.ConeGeometry(0.11, 0.19, 12)),
+      this.cachedGeo('tp_bell_body', () => new THREE.ConeGeometry(0.11, 0.19, 12)),
       this.mats.brassBurnished,
     );
     bellBody.position.set(0, 0.87, -0.06);
     group.add(bellBody);
 
     const bellClapper = this.makeMesh(
-      this.track(new THREE.SphereGeometry(0.036, 8, 8)),
+      this.cachedGeo('tp_bell_clapper', () => new THREE.SphereGeometry(0.036, 8, 8)),
       this.mats.brassBurnished,
     );
     bellClapper.position.set(0, 0.76, -0.06);
     group.add(bellClapper);
 
-    // 4. Belfry cornice, terracotta spire roof & waving guild flag
     const cornice = this.makeMesh(
-      this.track(new THREE.BoxGeometry(0.45, 0.055, 0.45)),
+      this.cachedGeo('tp_bell_cornice', () => new THREE.BoxGeometry(0.45, 0.055, 0.45)),
       this.mats.stoneDark,
     );
     cornice.position.set(0, 1.05, -0.06);
     group.add(cornice);
 
     const spireRoof = this.makeMesh(
-      this.track(new THREE.ConeGeometry(0.36, 0.44, 4)),
+      this.cachedGeo('tp_bell_roof', () => new THREE.ConeGeometry(0.36, 0.44, 4)),
       this.mats.roofTerracotta,
     );
     spireRoof.rotation.y = Math.PI / 4;
@@ -344,7 +387,7 @@ export class FigurineFactory {
     group.add(spireRoof);
 
     const pole = this.makeMesh(
-      this.track(new THREE.CylinderGeometry(0.014, 0.018, 0.34, 6)),
+      this.cachedGeo('tp_bell_pole', () => new THREE.CylinderGeometry(0.014, 0.018, 0.34, 6)),
       this.mats.brassBurnished,
     );
     pole.position.set(0, 1.62, -0.06);
@@ -353,16 +396,15 @@ export class FigurineFactory {
     const flagPivot = new THREE.Group();
     flagPivot.position.set(0, 1.72, -0.06);
     const flag = this.makeMesh(
-      this.track(new THREE.BoxGeometry(0.24, 0.11, 0.024)),
+      this.cachedGeo('tp_bell_flag', () => new THREE.BoxGeometry(0.24, 0.11, 0.024)),
       bannerMat,
     );
     flag.position.x = 0.12;
     flagPivot.add(flag);
     group.add(flagPivot);
 
-    // 5. Small merchant stall crates at the front plaza
     const crate1 = this.makeMesh(
-      this.track(new THREE.BoxGeometry(0.13, 0.11, 0.13)),
+      this.cachedGeo('tp_bell_crate', () => new THREE.BoxGeometry(0.13, 0.11, 0.13)),
       this.mats.woodWarm,
     );
     crate1.position.set(-0.24, 0.16, 0.22);
@@ -370,7 +412,7 @@ export class FigurineFactory {
     group.add(crate1);
 
     const sack = this.makeMesh(
-      this.track(new THREE.SphereGeometry(0.075, 10, 8)),
+      this.cachedGeo('tp_bell_sack', () => new THREE.SphereGeometry(0.075, 10, 8)),
       this.mats.hayGold,
     );
     sack.scale.set(1.1, 0.85, 1.0);
@@ -387,16 +429,15 @@ export class FigurineFactory {
     const group = new THREE.Group();
     const bannerMat = this.mats.bannerByFaction[faction];
 
-    // Cobble market apron
     const apron = this.makeMesh(
-      this.track(new THREE.CylinderGeometry(0.57, 0.61, 0.06, 6)),
+      this.cachedGeo('tp_apron', () => new THREE.CylinderGeometry(0.57, 0.61, 0.06, 6)),
       this.mats.stoneDark,
     );
     apron.position.y = 0.03;
     group.add(apron);
 
     const cobble = this.makeMesh(
-      this.track(new THREE.CylinderGeometry(0.49, 0.51, 0.03, 6)),
+      this.cachedGeo('tp_cobble', () => new THREE.CylinderGeometry(0.49, 0.51, 0.03, 6)),
       this.mats.stoneLight,
       false,
     );
@@ -404,8 +445,7 @@ export class FigurineFactory {
     group.add(cobble);
 
     if (variant === 1) {
-      // Main grand pavilion tent (faction banner + ivory stripes)
-      const poleGeo = this.track(new THREE.CylinderGeometry(0.018, 0.02, 0.34, 6));
+      const poleGeo = this.cachedGeo('tp_t1_pole', () => new THREE.CylinderGeometry(0.018, 0.02, 0.34, 6));
       const pCoords = [
         [-0.28, -0.22],
         [0.14, -0.22],
@@ -419,7 +459,7 @@ export class FigurineFactory {
       }
 
       const canopyBase = this.makeMesh(
-        this.track(new THREE.ConeGeometry(0.36, 0.28, 4)),
+        this.cachedGeo('tp_t1_canopy', () => new THREE.ConeGeometry(0.36, 0.28, 4)),
         bannerMat,
       );
       canopyBase.rotation.y = Math.PI / 4;
@@ -428,34 +468,32 @@ export class FigurineFactory {
       group.add(canopyBase);
 
       const canopyTrim = this.makeMesh(
-        this.track(new THREE.BoxGeometry(0.47, 0.06, 0.39)),
+        this.cachedGeo('tp_t1_trim', () => new THREE.BoxGeometry(0.47, 0.06, 0.39)),
         this.mats.ivoryPawn,
       );
       canopyTrim.position.set(-0.07, 0.38, -0.05);
       group.add(canopyTrim);
 
       const spire = this.makeMesh(
-        this.track(new THREE.SphereGeometry(0.04, 8, 8)),
+        this.cachedGeo('tp_t1_spire', () => new THREE.SphereGeometry(0.04, 8, 8)),
         this.mats.brassBurnished,
       );
       spire.position.set(-0.07, 0.68, -0.05);
       group.add(spire);
 
-      // Merchant table & grain display beneath pavilion
       const counter = this.makeMesh(
-        this.track(new THREE.BoxGeometry(0.32, 0.12, 0.14)),
+        this.cachedGeo('tp_t1_counter', () => new THREE.BoxGeometry(0.32, 0.12, 0.14)),
         this.mats.woodWarm,
       );
       counter.position.set(-0.07, 0.14, -0.02);
       group.add(counter);
 
-      // Secondary ivory market stall angled at the side
       const stallGroup = new THREE.Group();
       stallGroup.position.set(0.24, 0.08, 0.16);
       stallGroup.rotation.y = -0.52;
 
       const stallRoof = this.makeMesh(
-        this.track(new THREE.ConeGeometry(0.22, 0.2, 4)),
+        this.cachedGeo('tp_t1_sroof', () => new THREE.ConeGeometry(0.22, 0.2, 4)),
         this.mats.ivoryPawn,
       );
       stallRoof.rotation.y = Math.PI / 4;
@@ -463,7 +501,7 @@ export class FigurineFactory {
       stallGroup.add(stallRoof);
 
       const stallCap = this.makeMesh(
-        this.track(new THREE.ConeGeometry(0.11, 0.11, 4)),
+        this.cachedGeo('tp_t1_scap', () => new THREE.ConeGeometry(0.11, 0.11, 4)),
         this.mats.roofTerracotta,
       );
       stallCap.rotation.y = Math.PI / 4;
@@ -471,46 +509,44 @@ export class FigurineFactory {
       stallGroup.add(stallCap);
 
       const stallTable = this.makeMesh(
-        this.track(new THREE.BoxGeometry(0.24, 0.14, 0.18)),
+        this.cachedGeo('tp_t1_stable', () => new THREE.BoxGeometry(0.24, 0.14, 0.18)),
         this.mats.woodWarm,
       );
       stallTable.position.y = 0.07;
       stallGroup.add(stallTable);
       group.add(stallGroup);
 
-      // Golden sacks & barrel
       const barrel = this.makeMesh(
-        this.track(new THREE.CylinderGeometry(0.065, 0.065, 0.14, 10)),
+        this.cachedGeo('tp_t1_barrel', () => new THREE.CylinderGeometry(0.065, 0.065, 0.14, 10)),
         this.mats.woodDark,
       );
       barrel.position.set(-0.18, 0.15, 0.28);
       group.add(barrel);
 
       const grainPile = this.makeMesh(
-        this.track(new THREE.SphereGeometry(0.08, 10, 8)),
+        this.cachedGeo('tp_t1_grain', () => new THREE.SphereGeometry(0.08, 10, 8)),
         this.mats.hayGold,
       );
       grainPile.scale.set(1.2, 0.75, 1);
       grainPile.position.set(-0.02, 0.14, 0.3);
       group.add(grainPile);
     } else {
-      // Variant 2: Round grand guild marquee tent + side terracotta awning + cargo
       const tentWall = this.makeMesh(
-        this.track(new THREE.CylinderGeometry(0.26, 0.29, 0.28, 8)),
+        this.cachedGeo('tp_t2_wall', () => new THREE.CylinderGeometry(0.26, 0.29, 0.28, 8)),
         this.mats.ivoryPawn,
       );
       tentWall.position.set(0.08, 0.22, -0.08);
       group.add(tentWall);
 
       const tentRoof = this.makeMesh(
-        this.track(new THREE.ConeGeometry(0.35, 0.34, 8)),
+        this.cachedGeo('tp_t2_roof', () => new THREE.ConeGeometry(0.35, 0.34, 8)),
         bannerMat,
       );
       tentRoof.position.set(0.08, 0.51, -0.08);
       group.add(tentRoof);
 
       const tentRim = this.makeMesh(
-        this.track(new THREE.TorusGeometry(0.29, 0.028, 8, 16)),
+        this.cachedGeo('tp_t2_rim', () => new THREE.TorusGeometry(0.29, 0.028, 8, 16)),
         this.mats.brassBurnished,
       );
       tentRim.rotation.x = Math.PI / 2;
@@ -518,50 +554,43 @@ export class FigurineFactory {
       group.add(tentRim);
 
       const tentFinial = this.makeMesh(
-        this.track(new THREE.CylinderGeometry(0.014, 0.018, 0.2, 6)),
+        this.cachedGeo('tp_t2_finial', () => new THREE.CylinderGeometry(0.014, 0.018, 0.2, 6)),
         this.mats.brassBurnished,
       );
       tentFinial.position.set(0.08, 0.74, -0.08);
       group.add(tentFinial);
 
-      // Side merchant canopy tent
       const sideTent = new THREE.Group();
       sideTent.position.set(-0.24, 0.08, 0.18);
       sideTent.rotation.y = 0.45;
 
       const awning = this.makeMesh(
-        this.track(new THREE.BoxGeometry(0.3, 0.045, 0.24)),
+        this.cachedGeo('tp_t2_awning', () => new THREE.BoxGeometry(0.3, 0.045, 0.24)),
         this.mats.roofTerracotta,
       );
       awning.position.set(0, 0.28, 0);
       awning.rotation.x = 0.24;
       sideTent.add(awning);
 
-      const p1 = this.makeMesh(
-        this.track(new THREE.CylinderGeometry(0.016, 0.018, 0.28, 6)),
-        this.mats.woodDark,
-      );
+      const spGeo = this.cachedGeo('tp_t2_sp', () => new THREE.CylinderGeometry(0.016, 0.018, 0.28, 6));
+      const p1 = this.makeMesh(spGeo, this.mats.woodDark);
       p1.position.set(-0.12, 0.14, -0.08);
       sideTent.add(p1);
 
-      const p2 = this.makeMesh(
-        this.track(new THREE.CylinderGeometry(0.016, 0.018, 0.28, 6)),
-        this.mats.woodDark,
-      );
+      const p2 = this.makeMesh(spGeo, this.mats.woodDark);
       p2.position.set(0.12, 0.14, -0.08);
       sideTent.add(p2);
 
       const goods = this.makeMesh(
-        this.track(new THREE.BoxGeometry(0.24, 0.11, 0.14)),
+        this.cachedGeo('tp_t2_goods', () => new THREE.BoxGeometry(0.24, 0.11, 0.14)),
         this.mats.hayGold,
       );
       goods.position.set(0, 0.06, 0.02);
       sideTent.add(goods);
       group.add(sideTent);
 
-      // Stacked trade crates & brass urn
       const crate = this.makeMesh(
-        this.track(new THREE.BoxGeometry(0.14, 0.12, 0.14)),
+        this.cachedGeo('tp_t2_crate', () => new THREE.BoxGeometry(0.14, 0.12, 0.14)),
         this.mats.woodWarm,
       );
       crate.position.set(0.22, 0.14, 0.26);
@@ -569,7 +598,7 @@ export class FigurineFactory {
       group.add(crate);
 
       const urn = this.makeMesh(
-        this.track(new THREE.CylinderGeometry(0.045, 0.06, 0.13, 10)),
+        this.cachedGeo('tp_t2_urn', () => new THREE.CylinderGeometry(0.045, 0.06, 0.13, 10)),
         this.mats.brassBurnished,
       );
       urn.position.set(0.06, 0.15, 0.31);
@@ -579,37 +608,32 @@ export class FigurineFactory {
     return {group, baseY: 0};
   }
 
-  /**
-   * Compact single-hex diorama combining the Bell Tower and two Market Tents
-   * for 3D UI dock previews and the Info dialog.
-   */
   private createTradingPostPreview(faction: FactionId): FigurineHandle {
     const group = new THREE.Group();
     const bannerMat = this.mats.bannerByFaction[faction];
 
     const plinth = this.makeMesh(
-      this.track(new THREE.CylinderGeometry(0.58, 0.62, 0.08, 6)),
+      this.cachedGeo('tp_bell_plinth', () => new THREE.CylinderGeometry(0.58, 0.62, 0.08, 6)),
       this.mats.stoneDark,
     );
     plinth.position.y = 0.04;
     group.add(plinth);
 
-    // Miniature Bell Tower (back-left)
     const shaft = this.makeMesh(
-      this.track(new THREE.BoxGeometry(0.28, 0.5, 0.28)),
+      this.cachedGeo('tp_prev_shaft', () => new THREE.BoxGeometry(0.28, 0.5, 0.28)),
       this.mats.stoneLight,
     );
     shaft.position.set(-0.14, 0.33, -0.14);
     group.add(shaft);
 
     const bell = this.makeMesh(
-      this.track(new THREE.ConeGeometry(0.085, 0.14, 10)),
+      this.cachedGeo('tp_prev_bell', () => new THREE.ConeGeometry(0.085, 0.14, 10)),
       this.mats.brassBurnished,
     );
     bell.position.set(-0.14, 0.68, -0.14);
     group.add(bell);
 
-    const pGeo = this.track(new THREE.BoxGeometry(0.045, 0.24, 0.045));
+    const pGeo = this.cachedGeo('tp_prev_p', () => new THREE.BoxGeometry(0.045, 0.24, 0.045));
     for (const [dx, dz] of [
       [-0.1, -0.1],
       [0.1, -0.1],
@@ -622,31 +646,29 @@ export class FigurineFactory {
     }
 
     const roof = this.makeMesh(
-      this.track(new THREE.ConeGeometry(0.26, 0.32, 4)),
+      this.cachedGeo('tp_prev_roof', () => new THREE.ConeGeometry(0.26, 0.32, 4)),
       this.mats.roofTerracotta,
     );
     roof.rotation.y = Math.PI / 4;
     roof.position.set(-0.14, 0.96, -0.14);
     group.add(roof);
 
-    // Market Tent 1 (front-right, faction banner marquee)
     const t1Wall = this.makeMesh(
-      this.track(new THREE.CylinderGeometry(0.17, 0.19, 0.19, 8)),
+      this.cachedGeo('tp_prev_t1w', () => new THREE.CylinderGeometry(0.17, 0.19, 0.19, 8)),
       this.mats.ivoryPawn,
     );
     t1Wall.position.set(0.22, 0.18, 0.08);
     group.add(t1Wall);
 
     const t1Roof = this.makeMesh(
-      this.track(new THREE.ConeGeometry(0.24, 0.24, 8)),
+      this.cachedGeo('tp_prev_t1r', () => new THREE.ConeGeometry(0.24, 0.24, 8)),
       bannerMat,
     );
     t1Roof.position.set(0.22, 0.38, 0.08);
     group.add(t1Roof);
 
-    // Market Tent 2 (front-left, ivory pavilion)
     const t2Roof = this.makeMesh(
-      this.track(new THREE.ConeGeometry(0.2, 0.2, 4)),
+      this.cachedGeo('tp_prev_t2r', () => new THREE.ConeGeometry(0.2, 0.2, 4)),
       this.mats.ivoryPawn,
     );
     t2Roof.rotation.y = Math.PI / 4;
@@ -654,14 +676,14 @@ export class FigurineFactory {
     group.add(t2Roof);
 
     const t2Table = this.makeMesh(
-      this.track(new THREE.BoxGeometry(0.2, 0.14, 0.16)),
+      this.cachedGeo('tp_prev_t2t', () => new THREE.BoxGeometry(0.2, 0.14, 0.16)),
       this.mats.woodWarm,
     );
     t2Table.position.set(-0.16, 0.15, 0.26);
     group.add(t2Table);
 
     const haySack = this.makeMesh(
-      this.track(new THREE.SphereGeometry(0.07, 8, 8)),
+      this.cachedGeo('tp_prev_sack', () => new THREE.SphereGeometry(0.07, 8, 8)),
       this.mats.hayGold,
     );
     haySack.position.set(0.05, 0.14, 0.3);
@@ -683,7 +705,7 @@ export class FigurineFactory {
     group.add(shaft);
 
     const collar = this.makeMesh(
-      this.track(new THREE.CylinderGeometry(0.35, 0.31, 0.12, 10)),
+      this.cachedGeo('tw_collar', () => new THREE.CylinderGeometry(0.35, 0.31, 0.12, 10)),
       this.mats.stoneDark,
     );
     collar.position.y = 0.88;
@@ -698,7 +720,7 @@ export class FigurineFactory {
     }
 
     const shield = this.makeMesh(
-      this.track(new THREE.BoxGeometry(0.18, 0.24, 0.04)),
+      this.cachedGeo('tw_shield', () => new THREE.BoxGeometry(0.18, 0.24, 0.04)),
       bannerMat,
     );
     shield.position.set(0, 0.56, 0.31);
@@ -712,21 +734,21 @@ export class FigurineFactory {
     const bannerMat = this.mats.bannerByFaction[faction];
 
     const base = this.makeMesh(
-      this.track(new THREE.CylinderGeometry(0.52, 0.58, 0.18, 6)),
+      this.cachedGeo('st_base', () => new THREE.CylinderGeometry(0.52, 0.58, 0.18, 6)),
       this.mats.stoneDark,
     );
     base.position.y = 0.09;
     group.add(base);
 
     const keep = this.makeMesh(
-      this.track(new THREE.BoxGeometry(0.54, 0.84, 0.54)),
+      this.cachedGeo('st_keep', () => new THREE.BoxGeometry(0.54, 0.84, 0.54)),
       this.mats.stoneLight,
     );
     keep.position.y = 0.58;
     group.add(keep);
 
-    const turretGeo = this.track(new THREE.CylinderGeometry(0.11, 0.13, 0.96, 8));
-    const capGeo = this.track(new THREE.ConeGeometry(0.14, 0.22, 8));
+    const turretGeo = this.cachedGeo('st_turret', () => new THREE.CylinderGeometry(0.11, 0.13, 0.96, 8));
+    const capGeo = this.cachedGeo('st_cap', () => new THREE.ConeGeometry(0.14, 0.22, 8));
     const offsets = [
       [-0.27, -0.27],
       [0.27, -0.27],
@@ -744,7 +766,7 @@ export class FigurineFactory {
     }
 
     const roof = this.makeMesh(
-      this.track(new THREE.ConeGeometry(0.32, 0.32, 4)),
+      this.cachedGeo('st_roof', () => new THREE.ConeGeometry(0.32, 0.32, 4)),
       bannerMat,
     );
     roof.rotation.y = Math.PI / 4;
@@ -752,7 +774,7 @@ export class FigurineFactory {
     group.add(roof);
 
     const finial = this.makeMesh(
-      this.track(new THREE.SphereGeometry(0.06, 10, 10)),
+      this.cachedGeo('st_finial', () => new THREE.SphereGeometry(0.06, 10, 10)),
       this.mats.brassBurnished,
     );
     finial.position.y = 1.34;
@@ -761,48 +783,40 @@ export class FigurineFactory {
     return {group, baseY: 0};
   }
 
-  /**
-   * Composite 8-part Illumination Beacon / Watch Lantern Tower.
-   */
   private createBeacon(faction: FactionId): FigurineHandle {
     const group = new THREE.Group();
     const bannerMat = this.mats.bannerByFaction[faction];
 
-    // 1. Stone pedestal
     const plinth = this.makeMesh(
-      this.track(new THREE.CylinderGeometry(0.36, 0.44, 0.14, 8)),
+      this.cachedGeo('bc_plinth', () => new THREE.CylinderGeometry(0.36, 0.44, 0.14, 8)),
       this.mats.stoneDark,
     );
     plinth.position.y = 0.07;
     group.add(plinth);
 
-    // 2. Slender carved stone column
     const column = this.makeMesh(
-      this.track(new THREE.CylinderGeometry(0.14, 0.24, 0.68, 8)),
+      this.cachedGeo('bc_col', () => new THREE.CylinderGeometry(0.14, 0.24, 0.68, 8)),
       this.mats.stoneLight,
     );
     column.position.y = 0.46;
     group.add(column);
 
-    // 3. Brazier platform
     const platform = this.makeMesh(
-      this.track(new THREE.CylinderGeometry(0.28, 0.2, 0.08, 8)),
+      this.cachedGeo('bc_plat', () => new THREE.CylinderGeometry(0.28, 0.2, 0.08, 8)),
       this.mats.brassBurnished,
     );
     platform.position.y = 0.82;
     group.add(platform);
 
-    // 4. Glowing amber lantern crystal core
     const lanternCore = this.makeMesh(
-      this.track(new THREE.OctahedronGeometry(0.18, 0)),
+      this.cachedGeo('bc_core', () => new THREE.OctahedronGeometry(0.18, 0)),
       this.mats.lanternGlow,
       false,
     );
     lanternCore.position.y = 1.03;
     group.add(lanternCore);
 
-    // 5-8. Four bronze lantern cage ribs
-    const strutGeo = this.track(new THREE.CylinderGeometry(0.02, 0.02, 0.32, 6));
+    const strutGeo = this.cachedGeo('bc_strut', () => new THREE.CylinderGeometry(0.02, 0.02, 0.32, 6));
     for (let i = 0; i < 4; i++) {
       const ang = (i * Math.PI) / 2 + Math.PI / 4;
       const strut = this.makeMesh(strutGeo, this.mats.woodDark);
@@ -810,9 +824,8 @@ export class FigurineFactory {
       group.add(strut);
     }
 
-    // 9. Faction-colored beacon roof hood
     const cap = this.makeMesh(
-      this.track(new THREE.ConeGeometry(0.28, 0.22, 8)),
+      this.cachedGeo('bc_cap', () => new THREE.ConeGeometry(0.28, 0.22, 8)),
       bannerMat,
     );
     cap.position.y = 1.29;
@@ -821,15 +834,11 @@ export class FigurineFactory {
     return {group, lanternCore, baseY: 0};
   }
 
-  /**
-   * Composite 11-part Wheeled Siege Catapult with throwing arm & stone boulder.
-   */
   private createCatapult(faction: FactionId): FigurineHandle {
     const group = new THREE.Group();
     const bannerMat = this.mats.bannerByFaction[faction];
 
-    // 1. Timber siege chassis beams (left + right + cross)
-    const beamGeo = this.track(new THREE.BoxGeometry(0.1, 0.09, 0.72));
+    const beamGeo = this.cachedGeo('cat_beam', () => new THREE.BoxGeometry(0.1, 0.09, 0.72));
     const leftBeam = this.makeMesh(beamGeo, this.mats.woodWarm);
     leftBeam.position.set(-0.22, 0.16, 0);
     group.add(leftBeam);
@@ -839,15 +848,14 @@ export class FigurineFactory {
     group.add(rightBeam);
 
     const deck = this.makeMesh(
-      this.track(new THREE.BoxGeometry(0.52, 0.06, 0.56)),
+      this.cachedGeo('cat_deck', () => new THREE.BoxGeometry(0.52, 0.06, 0.56)),
       this.mats.woodDark,
     );
     deck.position.set(0, 0.2, 0);
     group.add(deck);
 
-    // 2-5. Four wooden carriage wheels with steel axles
-    const wheelGeo = this.track(new THREE.CylinderGeometry(0.14, 0.14, 0.06, 12));
-    const hubGeo = this.track(new THREE.CylinderGeometry(0.05, 0.05, 0.08, 8));
+    const wheelGeo = this.cachedGeo('cat_wheel', () => new THREE.CylinderGeometry(0.14, 0.14, 0.06, 12));
+    const hubGeo = this.cachedGeo('cat_hub', () => new THREE.CylinderGeometry(0.05, 0.05, 0.08, 8));
     const wheelCoords = [
       [-0.31, 0.22],
       [0.31, 0.22],
@@ -866,8 +874,7 @@ export class FigurineFactory {
       group.add(hub);
     }
 
-    // 6-7. Upright torsion frame posts + crossbar
-    const postGeo = this.track(new THREE.BoxGeometry(0.08, 0.42, 0.09));
+    const postGeo = this.cachedGeo('cat_post', () => new THREE.BoxGeometry(0.08, 0.42, 0.09));
     const leftPost = this.makeMesh(postGeo, this.mats.woodWarm);
     leftPost.position.set(-0.21, 0.4, 0.12);
     group.add(leftPost);
@@ -877,45 +884,178 @@ export class FigurineFactory {
     group.add(rightPost);
 
     const crossbar = this.makeMesh(
-      this.track(new THREE.BoxGeometry(0.52, 0.08, 0.09)),
+      this.cachedGeo('cat_cross', () => new THREE.BoxGeometry(0.52, 0.08, 0.09)),
       this.mats.brassBurnished,
     );
     crossbar.position.set(0, 0.58, 0.12);
     group.add(crossbar);
 
-    // 8. Angled throwing arm
     const arm = this.makeMesh(
-      this.track(new THREE.BoxGeometry(0.08, 0.08, 0.72)),
+      this.cachedGeo('cat_arm', () => new THREE.BoxGeometry(0.08, 0.08, 0.72)),
       this.mats.woodWarm,
     );
     arm.position.set(0, 0.44, -0.05);
     arm.rotation.x = 0.56;
     group.add(arm);
 
-    // 9. Cup + loaded stone boulder
     const cup = this.makeMesh(
-      this.track(new THREE.CylinderGeometry(0.14, 0.09, 0.1, 10)),
+      this.cachedGeo('cat_cup', () => new THREE.CylinderGeometry(0.14, 0.09, 0.1, 10)),
       this.mats.steelDark,
     );
     cup.position.set(0, 0.64, -0.34);
     group.add(cup);
 
     const boulder = this.makeMesh(
-      this.track(new THREE.DodecahedronGeometry(0.11, 0)),
+      this.cachedGeo('cat_boulder', () => new THREE.DodecahedronGeometry(0.11, 0)),
       this.mats.ivoryPawn,
     );
     boulder.position.set(0, 0.72, -0.34);
     group.add(boulder);
 
-    // 10. Faction shield/pennant mounted on front
     const banner = this.makeMesh(
-      this.track(new THREE.BoxGeometry(0.36, 0.18, 0.04)),
+      this.cachedGeo('cat_banner', () => new THREE.BoxGeometry(0.36, 0.18, 0.04)),
       bannerMat,
     );
     banner.position.set(0, 0.34, 0.34);
     group.add(banner);
 
     return {group, baseY: 0};
+  }
+
+  /**
+   * Composite counterweight Siege Trebuchet (Heavy Catapult upgrade):
+   * stone-anchored timber platform, tall A-frame twin towers, suspended iron-bound
+   * counterweight box, towering angled throwing beam, glowing siege projectile & war banner.
+   */
+  private createHeavyCatapult(faction: FactionId): FigurineHandle {
+    const group = new THREE.Group();
+    const bannerMat = this.mats.bannerByFaction[faction];
+
+    // 1. Heavy stone & timber siege platform
+    const stonePlinth = this.makeMesh(
+      this.cachedGeo('hcat_plinth', () => new THREE.CylinderGeometry(0.52, 0.58, 0.1, 6)),
+      this.mats.stoneDark,
+    );
+    stonePlinth.position.y = 0.05;
+    group.add(stonePlinth);
+
+    const skidGeo = this.cachedGeo('hcat_skid', () => new THREE.BoxGeometry(0.11, 0.09, 0.84));
+    for (const sx of [-0.26, 0.26]) {
+      const skid = this.makeMesh(skidGeo, this.mats.woodDark);
+      skid.position.set(sx, 0.14, 0);
+      group.add(skid);
+    }
+
+    const deck = this.makeMesh(
+      this.cachedGeo('hcat_deck', () => new THREE.BoxGeometry(0.62, 0.06, 0.74)),
+      this.mats.woodWarm,
+    );
+    deck.position.set(0, 0.18, 0);
+    group.add(deck);
+
+    // 2. Tall A-frame twin towers with iron braces
+    const legGeo = this.cachedGeo('hcat_leg', () => new THREE.BoxGeometry(0.085, 0.92, 0.09));
+    for (const sx of [-0.25, 0.25]) {
+      const frontLeg = this.makeMesh(legGeo, this.mats.woodDark);
+      frontLeg.position.set(sx, 0.58, 0.14);
+      frontLeg.rotation.x = -0.22;
+      group.add(frontLeg);
+
+      const rearLeg = this.makeMesh(legGeo, this.mats.woodDark);
+      rearLeg.position.set(sx, 0.58, -0.14);
+      rearLeg.rotation.x = 0.22;
+      group.add(rearLeg);
+
+      const brace = this.makeMesh(
+        this.cachedGeo('hcat_brace', () => new THREE.BoxGeometry(0.095, 0.07, 0.42)),
+        this.mats.steelDark,
+      );
+      brace.position.set(sx, 0.54, 0);
+      group.add(brace);
+    }
+
+    // Main steel & brass pivot axle at top of A-frame
+    const axle = this.makeMesh(
+      this.cachedGeo('hcat_axle', () => new THREE.CylinderGeometry(0.06, 0.06, 0.64, 10)),
+      this.mats.brassBurnished,
+    );
+    axle.rotation.z = Math.PI / 2;
+    axle.position.set(0, 0.96, 0);
+    group.add(axle);
+
+    // 3. Long angled throwing beam
+    const throwingBeam = this.makeMesh(
+      this.cachedGeo('hcat_beam', () => new THREE.BoxGeometry(0.09, 0.09, 1.08)),
+      this.mats.woodWarm,
+    );
+    throwingBeam.position.set(0, 0.94, -0.06);
+    throwingBeam.rotation.x = 0.48;
+    group.add(throwingBeam);
+
+    // 4. Heavy iron-bound counterweight box hanging at front short end
+    const hangerGeo = this.cachedGeo('hcat_hanger', () => new THREE.BoxGeometry(0.035, 0.24, 0.04));
+    for (const hx of [-0.12, 0.12]) {
+      const hanger = this.makeMesh(hangerGeo, this.mats.steelBright);
+      hanger.position.set(hx, 0.64, 0.28);
+      group.add(hanger);
+    }
+
+    const counterweight = this.makeMesh(
+      this.cachedGeo('hcat_cw', () => new THREE.BoxGeometry(0.32, 0.28, 0.26)),
+      this.mats.steelDark,
+    );
+    counterweight.position.set(0, 0.46, 0.28);
+    group.add(counterweight);
+
+    const cwBand = this.makeMesh(
+      this.cachedGeo('hcat_cwband', () => new THREE.BoxGeometry(0.35, 0.06, 0.29)),
+      this.mats.brassBurnished,
+    );
+    cwBand.position.set(0, 0.46, 0.28);
+    group.add(cwBand);
+
+    // 5. Rear siege sling cradle + heavy glowing iron-banded boulder
+    const slingCup = this.makeMesh(
+      this.cachedGeo('hcat_cup', () => new THREE.CylinderGeometry(0.16, 0.1, 0.12, 10)),
+      this.mats.steelDark,
+    );
+    slingCup.position.set(0, 1.19, -0.5);
+    group.add(slingCup);
+
+    const boulder = this.makeMesh(
+      this.cachedGeo('hcat_boulder', () => new THREE.DodecahedronGeometry(0.145, 0)),
+      this.mats.lanternGlow,
+      false,
+    );
+    boulder.position.set(0, 1.29, -0.5);
+    group.add(boulder);
+
+    // 6. Armored front shield & faction war banner
+    const shield = this.makeMesh(
+      this.cachedGeo('hcat_shield', () => new THREE.BoxGeometry(0.46, 0.22, 0.05)),
+      bannerMat,
+    );
+    shield.position.set(0, 0.32, 0.41);
+    group.add(shield);
+
+    const pole = this.makeMesh(
+      this.cachedGeo('hcat_pole', () => new THREE.CylinderGeometry(0.016, 0.02, 0.46, 6)),
+      this.mats.brassBurnished,
+    );
+    pole.position.set(0.25, 1.18, 0);
+    group.add(pole);
+
+    const flagPivot = new THREE.Group();
+    flagPivot.position.set(0.25, 1.32, 0);
+    const flag = this.makeMesh(
+      this.cachedGeo('hcat_flag', () => new THREE.BoxGeometry(0.26, 0.13, 0.024)),
+      bannerMat,
+    );
+    flag.position.x = 0.13;
+    flagPivot.add(flag);
+    group.add(flagPivot);
+
+    return {group, bannerFlag: flagPivot, baseY: 0};
   }
 
   private createPeasant(faction: FactionId): FigurineHandle {
@@ -927,66 +1067,65 @@ export class FigurineFactory {
     group.add(base);
 
     const torso = this.makeMesh(
-      this.track(new THREE.CylinderGeometry(0.16, 0.25, 0.4, 12)),
+      this.cachedGeo('ps_torso', () => new THREE.CylinderGeometry(0.16, 0.25, 0.4, 12)),
       bannerMat,
     );
     torso.position.y = 0.28;
     group.add(torso);
 
     const belt = this.makeMesh(
-      this.track(new THREE.CylinderGeometry(0.21, 0.22, 0.06, 12)),
+      this.cachedGeo('ps_belt', () => new THREE.CylinderGeometry(0.21, 0.22, 0.06, 12)),
       this.mats.woodDark,
     );
     belt.position.y = 0.22;
     group.add(belt);
 
     const head = this.makeMesh(
-      this.track(new THREE.SphereGeometry(0.145, 14, 12)),
+      this.cachedGeo('ps_head', () => new THREE.SphereGeometry(0.145, 14, 12)),
       this.mats.skinWarm,
     );
     head.position.y = 0.58;
     group.add(head);
 
     const brim = this.makeMesh(
-      this.track(new THREE.CylinderGeometry(0.31, 0.33, 0.045, 16)),
+      this.cachedGeo('ps_brim', () => new THREE.CylinderGeometry(0.31, 0.33, 0.045, 16)),
       this.mats.hayGold,
     );
     brim.position.y = 0.68;
     group.add(brim);
 
     const hatBand = this.makeMesh(
-      this.track(new THREE.CylinderGeometry(0.178, 0.18, 0.04, 14)),
+      this.cachedGeo('ps_hband', () => new THREE.CylinderGeometry(0.178, 0.18, 0.04, 14)),
       this.mats.woodDark,
     );
     hatBand.position.y = 0.715;
     group.add(hatBand);
 
     const hatCrown = this.makeMesh(
-      this.track(new THREE.CylinderGeometry(0.14, 0.17, 0.13, 14)),
+      this.cachedGeo('ps_hcrown', () => new THREE.CylinderGeometry(0.14, 0.17, 0.13, 14)),
       this.mats.hayGold,
     );
     hatCrown.position.y = 0.77;
     group.add(hatCrown);
 
-    // Chunky wooden pitchfork (instant peasant silhouette)
     const forkPivot = new THREE.Group();
     forkPivot.position.set(0.25, 0.44, 0.08);
     forkPivot.rotation.z = -0.16;
 
     const staff = this.makeMesh(
-      this.track(new THREE.CylinderGeometry(0.032, 0.034, 0.72, 8)),
+      this.cachedGeo('ps_staff', () => new THREE.CylinderGeometry(0.032, 0.034, 0.72, 8)),
       this.mats.woodWarm,
     );
     forkPivot.add(staff);
 
     const forkBar = this.makeMesh(
-      this.track(new THREE.BoxGeometry(0.22, 0.04, 0.04)),
+      this.cachedGeo('ps_fbar', () => new THREE.BoxGeometry(0.22, 0.04, 0.04)),
       this.mats.steelDark,
     );
     forkBar.position.y = 0.36;
     forkPivot.add(forkBar);
 
-    const prongGeo = this.track(new THREE.BoxGeometry(0.032, 0.18, 0.032));
+    const prongGeo = this.cachedGeo('ps_prong', () => new THREE.BoxGeometry(0.032, 0.18, 0.032));
     for (const px of [-0.09, 0, 0.09]) {
       const prong = this.makeMesh(prongGeo, this.mats.steelBright);
       prong.position.set(px, 0.46, 0);
@@ -1011,56 +1150,54 @@ export class FigurineFactory {
     group.add(rim);
 
     const torso = this.makeMesh(
-      this.track(new THREE.CylinderGeometry(0.19, 0.24, 0.46, 12)),
+      this.cachedGeo('sp_torso', () => new THREE.CylinderGeometry(0.19, 0.24, 0.46, 12)),
       this.mats.steelDark,
     );
     torso.position.y = 0.31;
     group.add(torso);
 
     const head = this.makeMesh(
-      this.track(new THREE.SphereGeometry(0.135, 14, 12)),
+      this.cachedGeo('sp_head', () => new THREE.SphereGeometry(0.135, 14, 12)),
       this.mats.skinWarm,
     );
     head.position.y = 0.62;
     group.add(head);
 
     const helmet = this.makeMesh(
-      this.track(new THREE.ConeGeometry(0.19, 0.27, 12)),
+      this.cachedGeo('sp_helm', () => new THREE.ConeGeometry(0.19, 0.27, 12)),
       this.mats.steelPolished,
     );
     helmet.position.y = 0.78;
     group.add(helmet);
 
     const helmBand = this.makeMesh(
-      this.track(new THREE.TorusGeometry(0.175, 0.025, 8, 18)),
+      this.cachedGeo('sp_hband', () => new THREE.TorusGeometry(0.175, 0.025, 8, 18)),
       this.mats.brassBurnished,
     );
     helmBand.rotation.x = Math.PI / 2;
     helmBand.position.y = 0.67;
     group.add(helmBand);
 
-    // Bold kite shield + golden boss
     const shieldGroup = new THREE.Group();
     shieldGroup.position.set(-0.22, 0.38, 0.16);
     shieldGroup.rotation.y = 0.36;
 
     const shield = this.makeMesh(
-      this.track(new THREE.BoxGeometry(0.3, 0.42, 0.065)),
+      this.cachedGeo('sp_shield', () => new THREE.BoxGeometry(0.3, 0.42, 0.065)),
       bannerMat,
     );
     shieldGroup.add(shield);
 
     const boss = this.makeMesh(
-      this.track(new THREE.SphereGeometry(0.065, 10, 10)),
+      this.cachedGeo('sp_boss', () => new THREE.SphereGeometry(0.065, 10, 10)),
       this.mats.brassBurnished,
     );
     boss.position.z = 0.035;
     shieldGroup.add(boss);
     group.add(shieldGroup);
 
-    // Thick visible spear shaft & gleaming bright spearhead
     const shaft = this.makeMesh(
-      this.track(new THREE.CylinderGeometry(0.034, 0.036, 0.98, 8)),
+      this.cachedGeo('sp_shaft', () => new THREE.CylinderGeometry(0.034, 0.036, 0.98, 8)),
       this.mats.woodWarm,
     );
     shaft.position.set(0.25, 0.56, 0.06);
@@ -1068,7 +1205,7 @@ export class FigurineFactory {
     group.add(shaft);
 
     const spearTip = this.makeMesh(
-      this.track(new THREE.ConeGeometry(0.095, 0.28, 4)),
+      this.cachedGeo('sp_tip', () => new THREE.ConeGeometry(0.095, 0.28, 4)),
       this.mats.steelBright,
     );
     spearTip.position.set(0.3, 1.15, 0.06);
@@ -1083,14 +1220,14 @@ export class FigurineFactory {
     const bannerMat = this.mats.bannerByFaction[faction];
 
     const base = this.makeMesh(
-      this.track(new THREE.CylinderGeometry(0.38, 0.42, 0.1, 20)),
+      this.cachedGeo('br_base', () => new THREE.CylinderGeometry(0.38, 0.42, 0.1, 20)),
       this.mats.stoneDark,
     );
     base.position.y = 0.05;
     group.add(base);
 
     const rim = this.makeMesh(
-      this.track(new THREE.TorusGeometry(0.39, 0.036, 8, 24)),
+      this.cachedGeo('br_rim', () => new THREE.TorusGeometry(0.39, 0.036, 8, 24)),
       this.mats.brassBurnished,
     );
     rim.rotation.x = Math.PI / 2;
@@ -1098,13 +1235,13 @@ export class FigurineFactory {
     group.add(rim);
 
     const torso = this.makeMesh(
-      this.track(new THREE.CylinderGeometry(0.24, 0.27, 0.5, 12)),
+      this.cachedGeo('br_torso', () => new THREE.CylinderGeometry(0.24, 0.27, 0.5, 12)),
       this.mats.steelDark,
     );
     torso.position.y = 0.35;
     group.add(torso);
 
-    const pauldronGeo = this.track(new THREE.SphereGeometry(0.14, 12, 10));
+    const pauldronGeo = this.cachedGeo('br_pauldron', () => new THREE.SphereGeometry(0.14, 12, 10));
     const leftPauldron = this.makeMesh(pauldronGeo, this.mats.brassBurnished);
     leftPauldron.position.set(-0.26, 0.54, 0);
     group.add(leftPauldron);
@@ -1113,7 +1250,7 @@ export class FigurineFactory {
     group.add(rightPauldron);
 
     const cape = this.makeMesh(
-      this.track(new THREE.BoxGeometry(0.46, 0.54, 0.08)),
+      this.cachedGeo('br_cape', () => new THREE.BoxGeometry(0.46, 0.54, 0.08)),
       bannerMat,
     );
     cape.position.set(0, 0.35, -0.22);
@@ -1121,21 +1258,21 @@ export class FigurineFactory {
     group.add(cape);
 
     const helm = this.makeMesh(
-      this.track(new THREE.CylinderGeometry(0.165, 0.175, 0.28, 12)),
+      this.cachedGeo('br_helm', () => new THREE.CylinderGeometry(0.165, 0.175, 0.28, 12)),
       this.mats.steelPolished,
     );
     helm.position.y = 0.74;
     group.add(helm);
 
     const visor = this.makeMesh(
-      this.track(new THREE.BoxGeometry(0.24, 0.055, 0.06)),
+      this.cachedGeo('br_visor', () => new THREE.BoxGeometry(0.24, 0.055, 0.06)),
       this.mats.woodDark,
     );
     visor.position.set(0, 0.74, 0.155);
     group.add(visor);
 
     const crownBand = this.makeMesh(
-      this.track(new THREE.TorusGeometry(0.17, 0.032, 8, 16)),
+      this.cachedGeo('br_crown', () => new THREE.TorusGeometry(0.17, 0.032, 8, 16)),
       this.mats.brassBurnished,
     );
     crownBand.rotation.x = Math.PI / 2;
@@ -1143,15 +1280,14 @@ export class FigurineFactory {
     group.add(crownBand);
 
     const crest = this.makeMesh(
-      this.track(new THREE.BoxGeometry(0.08, 0.18, 0.34)),
+      this.cachedGeo('br_crest', () => new THREE.BoxGeometry(0.08, 0.18, 0.34)),
       bannerMat,
     );
     crest.position.set(0, 0.96, -0.02);
     group.add(crest);
 
-    // Gleaming bright broadsword with golden crossguard
     const blade = this.makeMesh(
-      this.track(new THREE.BoxGeometry(0.1, 0.66, 0.04)),
+      this.cachedGeo('br_blade', () => new THREE.BoxGeometry(0.1, 0.66, 0.04)),
       this.mats.steelBright,
     );
     blade.position.set(0.34, 0.72, 0.16);
@@ -1159,7 +1295,7 @@ export class FigurineFactory {
     group.add(blade);
 
     const guard = this.makeMesh(
-      this.track(new THREE.BoxGeometry(0.26, 0.06, 0.07)),
+      this.cachedGeo('br_guard', () => new THREE.BoxGeometry(0.26, 0.06, 0.07)),
       this.mats.brassBurnished,
     );
     guard.position.set(0.26, 0.42, 0.16);
@@ -1174,14 +1310,14 @@ export class FigurineFactory {
     const bannerMat = this.mats.bannerByFaction[faction];
 
     const base = this.makeMesh(
-      this.track(new THREE.CylinderGeometry(0.44, 0.48, 0.1, 24)),
+      this.cachedGeo('kn_base', () => new THREE.CylinderGeometry(0.44, 0.48, 0.1, 24)),
       this.mats.stoneDark,
     );
     base.position.y = 0.05;
     group.add(base);
 
     const rim = this.makeMesh(
-      this.track(new THREE.TorusGeometry(0.45, 0.036, 8, 28)),
+      this.cachedGeo('kn_rim', () => new THREE.TorusGeometry(0.45, 0.036, 8, 28)),
       this.mats.brassBurnished,
     );
     rim.rotation.x = Math.PI / 2;
@@ -1189,20 +1325,20 @@ export class FigurineFactory {
     group.add(rim);
 
     const horseBody = this.makeMesh(
-      this.track(new THREE.BoxGeometry(0.34, 0.3, 0.64)),
+      this.cachedGeo('kn_hbody', () => new THREE.BoxGeometry(0.34, 0.3, 0.64)),
       this.mats.horseCoat,
     );
     horseBody.position.set(0, 0.38, -0.02);
     group.add(horseBody);
 
     const barding = this.makeMesh(
-      this.track(new THREE.BoxGeometry(0.38, 0.28, 0.58)),
+      this.cachedGeo('kn_bard', () => new THREE.BoxGeometry(0.38, 0.28, 0.58)),
       bannerMat,
     );
     barding.position.set(0, 0.32, -0.02);
     group.add(barding);
 
-    const legGeo = this.track(new THREE.CylinderGeometry(0.05, 0.045, 0.26, 8));
+    const legGeo = this.cachedGeo('kn_leg', () => new THREE.CylinderGeometry(0.05, 0.045, 0.26, 8));
     const legPos = [
       [-0.12, 0.22],
       [0.12, 0.22],
@@ -1216,7 +1352,7 @@ export class FigurineFactory {
     }
 
     const horseNeck = this.makeMesh(
-      this.track(new THREE.BoxGeometry(0.2, 0.34, 0.2)),
+      this.cachedGeo('kn_hneck', () => new THREE.BoxGeometry(0.2, 0.34, 0.2)),
       this.mats.horseCoat,
     );
     horseNeck.position.set(0, 0.58, 0.28);
@@ -1224,7 +1360,7 @@ export class FigurineFactory {
     group.add(horseNeck);
 
     const horseHead = this.makeMesh(
-      this.track(new THREE.BoxGeometry(0.18, 0.17, 0.28)),
+      this.cachedGeo('kn_hhead', () => new THREE.BoxGeometry(0.18, 0.17, 0.28)),
       this.mats.steelBright,
     );
     horseHead.position.set(0, 0.72, 0.4);
@@ -1232,30 +1368,29 @@ export class FigurineFactory {
     group.add(horseHead);
 
     const rider = this.makeMesh(
-      this.track(new THREE.CylinderGeometry(0.16, 0.2, 0.38, 10)),
+      this.cachedGeo('kn_rider', () => new THREE.CylinderGeometry(0.16, 0.2, 0.38, 10)),
       this.mats.steelDark,
     );
     rider.position.set(0, 0.7, -0.05);
     group.add(rider);
 
     const helm = this.makeMesh(
-      this.track(new THREE.SphereGeometry(0.145, 12, 12)),
+      this.cachedGeo('kn_helm', () => new THREE.SphereGeometry(0.145, 12, 12)),
       this.mats.steelBright,
     );
     helm.position.set(0, 0.98, -0.05);
     group.add(helm);
 
     const plume = this.makeMesh(
-      this.track(new THREE.ConeGeometry(0.1, 0.34, 8)),
+      this.cachedGeo('kn_plume', () => new THREE.ConeGeometry(0.1, 0.34, 8)),
       bannerMat,
     );
     plume.position.set(0, 1.16, -0.11);
     plume.rotation.x = -0.45;
     group.add(plume);
 
-    // Bold golden tournament lance + faction pennant
     const lance = this.makeMesh(
-      this.track(new THREE.ConeGeometry(0.058, 1.18, 8)),
+      this.cachedGeo('kn_lance', () => new THREE.ConeGeometry(0.058, 1.18, 8)),
       this.mats.brassBurnished,
     );
     lance.position.set(0.25, 0.88, 0.24);
@@ -1263,7 +1398,7 @@ export class FigurineFactory {
     group.add(lance);
 
     const pennant = this.makeMesh(
-      this.track(new THREE.BoxGeometry(0.03, 0.18, 0.26)),
+      this.cachedGeo('kn_pennant', () => new THREE.BoxGeometry(0.03, 0.18, 0.26)),
       bannerMat,
     );
     pennant.position.set(0.25, 0.95, 0.58);
@@ -1364,14 +1499,14 @@ export class FigurineFactory {
     const group = new THREE.Group();
 
     const mound = this.makeMesh(
-      this.track(new THREE.CylinderGeometry(0.28, 0.35, 0.08, 10)),
+      this.cachedGeo('gr_mound', () => new THREE.CylinderGeometry(0.28, 0.35, 0.08, 10)),
       this.mats.soilDark,
     );
     mound.position.y = 0.04;
     group.add(mound);
 
     const stone = this.makeMesh(
-      this.track(new THREE.BoxGeometry(0.26, 0.34, 0.09)),
+      this.cachedGeo('gr_stone', () => new THREE.BoxGeometry(0.26, 0.34, 0.09)),
       this.mats.stoneLight,
     );
     stone.position.set(0, 0.23, -0.06);
@@ -1379,7 +1514,7 @@ export class FigurineFactory {
     group.add(stone);
 
     const vBar = this.makeMesh(
-      this.track(new THREE.BoxGeometry(0.04, 0.16, 0.03)),
+      this.cachedGeo('gr_vbar', () => new THREE.BoxGeometry(0.04, 0.16, 0.03)),
       this.mats.stoneDark,
       false,
     );
@@ -1387,7 +1522,7 @@ export class FigurineFactory {
     group.add(vBar);
 
     const hBar = this.makeMesh(
-      this.track(new THREE.BoxGeometry(0.11, 0.04, 0.03)),
+      this.cachedGeo('gr_hbar', () => new THREE.BoxGeometry(0.11, 0.04, 0.03)),
       this.mats.stoneDark,
       false,
     );
@@ -1398,7 +1533,9 @@ export class FigurineFactory {
   }
 
   public dispose(): void {
-    this.geos.forEach((g) => g.dispose());
-    this.geos.length = 0;
+    for (const g of this.geoCache.values()) {
+      g.dispose();
+    }
+    this.geoCache.clear();
   }
 }
