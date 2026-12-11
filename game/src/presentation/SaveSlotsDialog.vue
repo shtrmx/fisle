@@ -4,6 +4,7 @@ import {
   Clock,
   FolderOpen,
   Globe,
+  Lock,
   Save,
   Trash2,
 } from 'lucide-vue-next';
@@ -26,7 +27,9 @@ watch(
   },
 );
 
-const canSaveCurrentGame = computed(() => !store.showMainMenu);
+const canSaveCurrentGame = computed(
+  () => !store.showMainMenu && !store.isSavingForbiddenForLocalPlayer,
+);
 
 const canManageAutoSave = computed(
   () =>
@@ -100,6 +103,15 @@ function handleDelete(slot: number): void {
         >
           Отключить
         </button>
+      </div>
+
+      <!-- Notice when room leader forbids player saves -->
+      <div
+        v-if="!store.showMainMenu && store.isSavingForbiddenForLocalPlayer"
+        class="flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+      >
+        <Lock class="size-3.5 shrink-0 text-amber-300" />
+        <span>Лидер комнаты запретил сохранение этой партии для игроков.</span>
       </div>
 
       <!-- Optional Save Label when in-game -->

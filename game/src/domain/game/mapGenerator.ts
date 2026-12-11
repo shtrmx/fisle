@@ -207,7 +207,20 @@ function generateLandCoords(
   config: GameConfig,
   rng: {prngState: number},
 ): AxialCoord[] {
-  const spec = getBoundsSpecForSize(config.mapSize);
+  const baseSpec = getBoundsSpecForSize(config.mapSize);
+  const extraFactions = Math.max(0, (config.factionCount || 2) - 6);
+  const areaScale = 1 + extraFactions * 0.11;
+  const linearScale = Math.sqrt(areaScale);
+  const spec: MapBoundsSpec =
+    extraFactions > 0
+      ? {
+          ...baseSpec,
+          halfWidthWorld: Math.round(baseSpec.halfWidthWorld * linearScale),
+          halfHeightWorld: Math.round(baseSpec.halfHeightWorld * linearScale),
+          targetHexes: Math.round(baseSpec.targetHexes * areaScale),
+          lobeCount: baseSpec.lobeCount + Math.ceil(extraFactions * 0.75),
+        }
+      : baseSpec;
   const noise = new SeededNoise2D(config.seed || 1337);
 
   // Build an asymmetric branching skeleton of overlapping lobes (never round!)

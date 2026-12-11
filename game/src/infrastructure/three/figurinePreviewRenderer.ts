@@ -15,7 +15,10 @@ import {
 } from '@/infrastructure/three/figurineFactory';
 
 export type AmmoPreviewId = 'AMMO_STONE' | 'AMMO_ARROWS' | 'AMMO_FIRE';
-export type PreviewToolId = Exclude<ActiveToolType, null> | AmmoPreviewId;
+export type PreviewToolId =
+  | Exclude<ActiveToolType, null>
+  | AmmoPreviewId
+  | 'BRAND_LOGO';
 
 export function isAmmoPreviewId(tool: PreviewToolId): tool is AmmoPreviewId {
   return (
@@ -33,6 +36,12 @@ interface PreviewSlot {
   handle: FigurineHandle | null;
   extraSpinObj?: THREE.Object3D;
   angle: number;
+  turntable: boolean;
+}
+
+export interface RegisterSlotOptions {
+  turntable?: boolean;
+  initialAngle?: number;
 }
 
 const RENDER_SIZE = 224;
@@ -553,7 +562,52 @@ class FigurinePreviewRenderer {
     let handle: FigurineHandle | null = null;
     let extraSpinObj: THREE.Object3D | undefined;
 
-    if (
+    let scaleFactor = 1.26;
+    let centerVertically = false;
+
+    if (tool === 'BRAND_LOGO') {
+      const mats = this.materials!;
+      const tiltGroup = new THREE.Group();
+      const innerGroup = new THREE.Group();
+
+      const rimGeo = this.trackGeo(
+        new THREE.CylinderGeometry(0.95, 0.97, 0.045, 6),
+      );
+      rimGeo.translate(0, 0.022, 0);
+      const rimMat = this.trackMat(
+        new THREE.MeshStandardMaterial({
+          color: '#1b2b20',
+          roughness: 0.95,
+          metalness: 0.04,
+        }),
+      );
+      innerGroup.add(new THREE.Mesh(rimGeo, rimMat));
+
+      const hexGeo = this.trackGeo(
+        new THREE.CylinderGeometry(0.92, 0.94, 0.26, 6),
+      );
+      hexGeo.translate(0, 0.13, 0);
+      const hexMesh = new THREE.Mesh(hexGeo, [
+        mats.tileSideByFaction[faction],
+        mats.tileTopByFaction[faction],
+        mats.tileSideByFaction[faction],
+      ]);
+      innerGroup.add(hexMesh);
+
+      handle = this.factory!.createFigurine(EntityType.FARM, faction, 17);
+      if (handle) {
+        handle.group.position.set(0, 0.26, 0);
+        innerGroup.add(handle.group);
+      }
+
+      innerGroup.rotation.y = 0.24;
+      tiltGroup.add(innerGroup);
+      tiltGroup.rotation.x = 0.24;
+
+      modelGroup = tiltGroup;
+      scaleFactor = 1.5;
+      centerVertically = true;
+    } else if (
       tool === 'FLARE' ||
       tool === 'REGENERATOR' ||
       tool === 'DEMOLISH' ||
@@ -575,12 +629,13 @@ class FigurinePreviewRenderer {
       box.getCenter(center);
 
       const maxDim = Math.max(0.4, size.x, size.y, size.z);
-      const scale = 1.26 / maxDim;
+      const scale = scaleFactor / maxDim;
       modelGroup.scale.setScalar(scale);
-      // Sit figurine flush on shadow catcher plane (y = -0.64) while filling frame cleanly
       modelGroup.position.set(
         -center.x * scale,
-        -box.min.y * scale - 0.64,
+        centerVertically
+          ? -center.y * scale - 0.02
+          : -box.min.y * scale - 0.64,
         -center.z * scale,
       );
       modelGroup.traverse((obj) => {
@@ -600,8 +655,9 @@ class FigurinePreviewRenderer {
     canvas: HTMLCanvasElement,
     tool: PreviewToolId,
     faction: FactionId,
-  ): void {
-    if (!this.ensureInitialized()) return;
+    options?: RegisterSlotOptions,
+  ): boolean {
+    if (!this.ensureInitialized()) return false;
 
     const built = this.buildNormalizedStage(tool, faction);
     const slot: PreviewSlot = {
@@ -613,11 +669,13 @@ class FigurinePreviewRenderer {
       stage: built.stage,
       handle: built.handle,
       extraSpinObj: built.extraSpinObj,
-      angle: 0.45,
+      angle: options?.initialAngle ?? 0.45,
+      turntable: options?.turntable ?? true,
     };
     this.slots.set(id, slot);
     this.renderSingleSlot(slot);
     this.ensureLoopRunning();
+    return true;
   }
 
   public updateSlot(
@@ -681,17 +739,26 @@ class FigurinePreviewRenderer {
       this.lastTickMs = now;
 
       for (const slot of this.slots.values()) {
-        slot.angle += dt * TURNTABLE_SPEED_RAD_PER_SEC;
+        let dirty = false;
+        if (slot.turntable) {
+          slot.angle += dt * TURNTABLE_SPEED_RAD_PER_SEC;
+          dirty = true;
+        }
         if (slot.handle?.windmillRotor) {
           slot.handle.windmillRotor.rotation.z -= dt * 1.1;
+          dirty = true;
         }
         if (slot.handle?.lanternCore) {
           slot.handle.lanternCore.rotation.y += dt * 0.9;
+          dirty = true;
         }
         if (slot.extraSpinObj) {
           slot.extraSpinObj.rotation.y += dt * 1.0;
+          dirty = true;
         }
-        this.renderSingleSlot(slot);
+        if (dirty) {
+          this.renderSingleSlot(slot);
+        }
       }
 
       if (this.isSoftwareGl) {

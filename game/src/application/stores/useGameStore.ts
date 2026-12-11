@@ -59,6 +59,7 @@ import {
   isCatapult,
   isProtectedCountryCell,
   isUnit,
+  PLAYABLE_FACTIONS,
   REGENERATOR_COST,
   REGENERATOR_RADIUS,
   getTurnTimeLimitSeconds,
@@ -96,6 +97,7 @@ import type {
   ChatMessage,
   FactionController,
   GameNotification,
+  LobbyConfigPatch,
   NotificationActionKind,
   NotificationCategory,
   OnlinePlayerSlot,
@@ -217,8 +219,65 @@ export const useGameStore = defineStore('antiyoyGame', () => {
   const turnTimeLimitSeconds = computed(() =>
     getTurnTimeLimitSeconds(gameState.value.config),
   );
+  const MIN_LOADING_ANIMATION_MS = 3200;
+  const POST_READY_READ_PAUSE_MS = 950;
   const isLoading = ref(true);
   const loadingLabel = ref('Подготовка карты...');
+  let loadingShownAt = Date.now();
+  let loadingDismissTimer = 0;
+  let pendingReadyCallback: (() => void) | null = null;
+
+  function beginLoading(label: string): void {
+    window.clearTimeout(loadingDismissTimer);
+    loadingDismissTimer = 0;
+    pendingReadyCallback = null;
+    if (!isLoading.value) {
+      loadingShownAt = Date.now();
+    }
+    loadingLabel.value = label;
+    isLoading.value = true;
+  }
+
+  function notifyLoadingVisible(): void {
+    loadingShownAt = Date.now();
+    if (pendingReadyCallback) {
+      const cb = pendingReadyCallback;
+      pendingReadyCallback = null;
+      dismissLoading(false, cb);
+    }
+  }
+
+  function dismissLoading(immediate = false, onDone?: () => void): void {
+    window.clearTimeout(loadingDismissTimer);
+    loadingDismissTimer = 0;
+    pendingReadyCallback = null;
+    if (!isLoading.value) {
+      onDone?.();
+      return;
+    }
+    if (immediate) {
+      isLoading.value = false;
+      onDone?.();
+      return;
+    }
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const elapsed = Math.max(0, Date.now() - loadingShownAt);
+    const remaining = prefersReducedMotion
+      ? Math.max(600, 1400 - elapsed)
+      : Math.max(POST_READY_READ_PAUSE_MS, MIN_LOADING_ANIMATION_MS - elapsed);
+
+    pendingReadyCallback = onDone ?? (() => {});
+    loadingDismissTimer = window.setTimeout(() => {
+      loadingDismissTimer = 0;
+      const cb = pendingReadyCallback;
+      pendingReadyCallback = null;
+      isLoading.value = false;
+      cb?.();
+    }, remaining);
+  }
   const turnDiplomaticNotices = ref<DiplomaticNotice[]>([]);
   const areaPulseSignal = ref<{
     id: number;
@@ -932,6 +991,33 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     return getActiveSubsidiesForFaction(gameState.value, viewerFactionId.value);
   });
 
+  const countryStatsOrderRef = ref<FactionId[]>([]);
+  let countryStatsOrderMatchTag = -1;
+
+  function shuffleFactionsLocally(ids: readonly FactionId[]): FactionId[] {
+    const arr = [...ids];
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr;
+  }
+
+  const countryStatsOrder = computed<FactionId[]>(() => {
+    const matchTag = mapResetVersion.value;
+    const order = gameState.value.turnOrder;
+    const current = countryStatsOrderRef.value;
+    const sameSet =
+      countryStatsOrderMatchTag === matchTag &&
+      current.length === order.length &&
+      order.every((id) => current.includes(id));
+    if (!sameSet) {
+      countryStatsOrderMatchTag = matchTag;
+      countryStatsOrderRef.value = shuffleFactionsLocally(order);
+    }
+    return countryStatsOrderRef.value;
+  });
+
   const factionLeaderboard = computed(() => {
     void boardVersion.value;
     const provincesByFaction = new Map<number, number>();
@@ -1125,10 +1211,11 @@ export const useGameStore = defineStore('antiyoyGame', () => {
   }
 
   function setSceneReady(): void {
-    isLoading.value = false;
-    if (showMainMenu.value && gameState.value.config.humanCount === 0) {
-      void processMenuDemoAiTurns();
-    }
+    dismissLoading(false, () => {
+      if (showMainMenu.value && gameState.value.config.humanCount === 0) {
+        void processMenuDemoAiTurns();
+      }
+    });
   }
 
   function mirrorNoticesToBell(notices: DiplomaticNotice[]): Map<number, string> {
@@ -1285,15 +1372,14 @@ export const useGameStore = defineStore('antiyoyGame', () => {
       hoveredHexKey.value = null;
       selectPrimaryProvinceForViewer();
       if (shouldReset) {
-        isLoading.value = true;
-        loadingLabel.value = 'Построение 3D-сцены...';
+        beginLoading('Построение 3D-сцены...');
         mapResetVersion.value++;
       } else {
-        isLoading.value = false;
+        dismissLoading(true);
       }
       boardVersion.value++;
     } else {
-      isLoading.value = false;
+      dismissLoading(true);
     }
   }
 
@@ -1363,7 +1449,7 @@ export const useGameStore = defineStore('antiyoyGame', () => {
           autoSaveElapsedSec = 0;
           performAutoSave(true);
         }
-        showToast('Все игроки в сборе! Карта сгенерирована.');
+        showToast('Партия началась! Карта сгенерирована.');
         soundService.playTurnEnd();
         return;
 
@@ -1545,8 +1631,7 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     localPlayerId.value = savedOnlineSession.playerId;
     localPlayerFactionId.value = savedOnlineSession.factionId;
     autoSaveSlot.value = savedOnlineSession.autoSaveSlot ?? null;
-    isLoading.value = true;
-    loadingLabel.value = 'Восстановление онлайн-партии...';
+    beginLoading('Восстановление онлайн-партии...');
 
     void wsClient
       .send({
@@ -1740,6 +1825,28 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     wsClient.sendRaw({type: 'room:reassign_faction', factionId, controller});
   }
 
+  function updateOnlineRoomConfig(patch: LobbyConfigPatch): void {
+    if (
+      !isOnlineMode.value ||
+      !isLocalHost.value ||
+      roomStatus.value !== 'WAITING'
+    ) {
+      return;
+    }
+    wsClient.sendRaw({type: 'room:update_config', config: patch});
+  }
+
+  function startOnlineRoom(): void {
+    if (
+      !isOnlineMode.value ||
+      !isLocalHost.value ||
+      roomStatus.value !== 'WAITING'
+    ) {
+      return;
+    }
+    wsClient.sendRaw({type: 'room:start'});
+  }
+
   function setLocalFactionHuman(factionId: FactionId, isHuman: boolean): void {
     if (isOnlineMode.value) return;
     const info = gameState.value.factions[factionId];
@@ -1824,7 +1931,19 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     }
   }
 
+  const isSavingForbiddenForLocalPlayer = computed(() => {
+    if (!isOnlineMode.value || isLocalHost.value) return false;
+    return Boolean(
+      gameState.value.config.forbidPlayerSaves ||
+        roomConfig.value?.forbidPlayerSaves,
+    );
+  });
+
   function saveCurrentGameToSlot(slot: number, label?: string): boolean {
+    if (isSavingForbiddenForLocalPlayer.value) {
+      showToast('Сохранение запрещено лидером комнаты.');
+      return false;
+    }
     try {
       const prefix =
         isOnlineMode.value && roomName.value
@@ -1868,8 +1987,7 @@ export const useGameStore = defineStore('antiyoyGame', () => {
 
     aiRunToken++;
     isAiThinking.value = false;
-    isLoading.value = true;
-    loadingLabel.value = 'Загрузка сохранения...';
+    beginLoading('Загрузка сохранения...');
     showMainMenu.value = false;
     showNewGameDialog.value = false;
     showPauseDialog.value = false;
@@ -2008,8 +2126,7 @@ export const useGameStore = defineStore('antiyoyGame', () => {
 
     aiRunToken++;
     isAiThinking.value = false;
-    isLoading.value = true;
-    loadingLabel.value = 'Генерация ландшафта...';
+    beginLoading('Генерация ландшафта...');
     showMainMenu.value = false;
     showNewGameDialog.value = false;
     showPauseDialog.value = false;
@@ -2029,7 +2146,10 @@ export const useGameStore = defineStore('antiyoyGame', () => {
         customConfig?.seed ??
         Math.floor(Date.now() % 1_000_000) + Math.floor(Math.random() * 9999),
     };
-    const requestedFactions = Math.max(2, Math.min(6, merged.factionCount));
+    const requestedFactions = Math.max(
+      2,
+      Math.min(PLAYABLE_FACTIONS.length, merged.factionCount),
+    );
     const requestedHumans = Math.max(
       1,
       Math.min(requestedFactions, customConfig?.humanCount ?? merged.humanCount),
@@ -3345,10 +3465,12 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     readyUnitsCount,
     pendingMessagesCount,
     factionLeaderboard,
+    countryStatsOrder,
     // Actions
     getToolCost,
     getEntityCountInSelectedProvince,
     setSceneReady,
+    notifyLoadingVisible,
     dismissTurnNotices,
     dismissSonner,
     clearAllSonners,
@@ -3364,6 +3486,9 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     rejoinRoomFromHistory,
     kickOnlinePlayer,
     reassignOnlineFaction,
+    updateOnlineRoomConfig,
+    startOnlineRoom,
+    isSavingForbiddenForLocalPlayer,
     setLocalFactionHuman,
     refreshSaveSlots,
     setAutoSaveSlot,

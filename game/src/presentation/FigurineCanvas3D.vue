@@ -12,23 +12,38 @@ const props = withDefaults(
     tool: PreviewToolId;
     faction: FactionId;
     size?: number;
+    turntable?: boolean;
+    initialAngle?: number;
   }>(),
   {
     size: 56,
+    turntable: true,
+    initialAngle: 0.45,
   },
 );
+
+const emit = defineEmits<{
+  fallback: [];
+}>();
 
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 const slotId = `preview-${Math.random().toString(36).slice(2, 10)}`;
 
 onMounted(() => {
   if (!canvasRef.value) return;
-  figurinePreviewRenderer.registerSlot(
+  const ok = figurinePreviewRenderer.registerSlot(
     slotId,
     canvasRef.value,
     props.tool,
     props.faction,
+    {
+      turntable: props.turntable,
+      initialAngle: props.initialAngle,
+    },
   );
+  if (!ok) {
+    emit('fallback');
+  }
 });
 
 watch(

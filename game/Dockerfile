@@ -12,7 +12,7 @@ RUN npm run build
 FROM node:22-alpine AS runner
 WORKDIR /app
 
-ARG VERSION=1.0.0
+ARG VERSION=1.1.0
 LABEL org.opencontainers.image.title="fisle-game" \
       org.opencontainers.image.description="Turn-based hexagonal 3D strategy game inspired by Antiyoy" \
       org.opencontainers.image.source="https://github.com/shtrmx/fisle" \

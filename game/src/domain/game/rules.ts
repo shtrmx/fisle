@@ -85,6 +85,38 @@ export const FACTION_PALETTES: Record<FactionId, FactionPalette> = {
     accentHex: '#256059',
     bannerHex: '#369b90',
   },
+  [FactionId.ORANGE]: {
+    id: FactionId.ORANGE,
+    name: 'Оранжевые',
+    tileHex: '#de874c',
+    tileSideHex: '#b3612b',
+    accentHex: '#844218',
+    bannerHex: '#d96b27',
+  },
+  [FactionId.ROSE]: {
+    id: FactionId.ROSE,
+    name: 'Розовые',
+    tileHex: '#d978a8',
+    tileSideHex: '#ae5280',
+    accentHex: '#80345a',
+    bannerHex: '#cf528f',
+  },
+  [FactionId.LIME]: {
+    id: FactionId.LIME,
+    name: 'Салатовые',
+    tileHex: '#a3c958',
+    tileSideHex: '#7da139',
+    accentHex: '#587522',
+    bannerHex: '#88b832',
+  },
+  [FactionId.INDIGO]: {
+    id: FactionId.INDIGO,
+    name: 'Индиго',
+    tileHex: '#6c7fd6',
+    tileSideHex: '#4b5cb0',
+    accentHex: '#313f85',
+    bannerHex: '#4e63cc',
+  },
 };
 
 export const PLAYABLE_FACTIONS: readonly FactionId[] = [
@@ -94,6 +126,10 @@ export const PLAYABLE_FACTIONS: readonly FactionId[] = [
   FactionId.AMBER,
   FactionId.VIOLET,
   FactionId.TEAL,
+  FactionId.ORANGE,
+  FactionId.ROSE,
+  FactionId.LIME,
+  FactionId.INDIGO,
 ];
 
 export const MAX_UNIT_MOVE_STEPS = 4;
@@ -462,11 +498,11 @@ export const CATAPULT_AMMO_META: Record<CatapultAmmoType, CatapultAmmoMeta> = {
     shortLabel: 'Стрелы',
     cost: 14,
     maxRange: 10,
-    blastRadius: 2,
+    blastRadius: 3,
     durationTurns: 0,
     trebuchetOnly: false,
     description:
-      'Залп стрел по области радиусом 2 гекса (дальность до 10). Урон чуть ниже камня и не пробивает крепкие цитадели — отлично бьёт по пехоте и фермам.',
+      'Залп стрел по области радиусом 3 гекса (дальность до 10). Урон чуть ниже камня и не пробивает крепкие цитадели — отлично бьёт по пехоте и фермам.',
   },
   [CatapultAmmoType.FIRE]: {
     type: CatapultAmmoType.FIRE,
@@ -474,11 +510,11 @@ export const CATAPULT_AMMO_META: Record<CatapultAmmoType, CatapultAmmoMeta> = {
     shortLabel: 'Огонь',
     cost: 34,
     maxRange: 8,
-    blastRadius: 3,
+    blastRadius: 2,
     durationTurns: 3,
     trebuchetOnly: true,
     description:
-      'Зажигательный снаряд (только требушет, дальность до 8): поджигает область радиусом 3 гекса и наносит по 1 ед. урона каждый ход на протяжении 3 ходов.',
+      'Зажигательный снаряд (только требушет, дальность до 8): поджигает область радиусом 2 гекса и наносит по 1 ед. урона каждый ход на протяжении 3 ходов.',
   },
 };
 

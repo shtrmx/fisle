@@ -1,13 +1,30 @@
 import type {HexKey} from '@/domain/hex/hexCoordinates';
 import type {
+  AiDifficulty,
   CatapultAmmoType,
   ExchangeOffer,
   FactionId,
   GameConfig,
   GameEvent,
   GameState,
+  MapSize,
   PurchasableEntity,
+  ScenarioId,
+  TreeSpawnRate,
 } from '@/domain/game/types';
+
+export interface LobbyConfigPatch {
+  readonly factionCount?: number;
+  readonly humanCount?: number;
+  readonly mapSize?: MapSize;
+  readonly scenario?: ScenarioId;
+  readonly difficulty?: AiDifficulty;
+  readonly treeSpawnRate?: TreeSpawnRate;
+  readonly diplomacyEnabled?: boolean;
+  readonly fogOfWar?: boolean;
+  readonly turnTimeLimitSeconds?: number;
+  readonly forbidPlayerSaves?: boolean;
+}
 
 export type RoomStatus = 'WAITING' | 'PLAYING' | 'FINISHED';
 
@@ -258,6 +275,11 @@ export type ClientWsMessage =
       readonly factionId: FactionId;
       readonly controller: FactionController;
     }
+  | {
+      readonly type: 'room:update_config';
+      readonly config: LobbyConfigPatch;
+    }
+  | {readonly type: 'room:start'}
   | {readonly type: 'room:set_paused'; readonly paused: boolean}
   | {readonly type: 'room:disband'}
   | {readonly type: 'room:leave'}

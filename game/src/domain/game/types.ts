@@ -8,6 +8,10 @@ export enum FactionId {
   AMBER = 4,
   VIOLET = 5,
   TEAL = 6,
+  ORANGE = 7,
+  ROSE = 8,
+  LIME = 9,
+  INDIGO = 10,
 }
 
 export enum EntityType {
@@ -311,6 +315,7 @@ export interface GameConfig {
   riversAndLakes: boolean;
   diplomacyEnabled: boolean;
   fogOfWar: boolean;
+  forbidPlayerSaves?: boolean;
   turnTimeLimitSeconds?: number;
   seed: number;
 }

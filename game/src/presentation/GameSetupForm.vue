@@ -13,6 +13,7 @@ import {
   PlusCircle,
   Save,
   Search,
+  ShieldOff,
   Users,
 } from 'lucide-vue-next';
 import {
@@ -151,6 +152,7 @@ function pickRandomFaction(): FactionId {
 }
 
 const onlineMode = ref<boolean>(false);
+const forbidPlayerSaves = ref<boolean>(false);
 const createNickname = ref<string>('');
 const createPassword = ref<string>('');
 const createFaction = ref<FactionId>(pickRandomFaction());
@@ -589,6 +591,7 @@ function buildGameConfig() {
     riversAndLakes: true,
     diplomacyEnabled: diplomacyEnabled.value,
     fogOfWar: fogOfWar.value,
+    forbidPlayerSaves: onlineMode.value ? forbidPlayerSaves.value : false,
     turnTimeLimitSeconds: turnTimeLimitSeconds.value,
     seed: parsedSeed ?? 0,
   };
@@ -671,7 +674,7 @@ function launchJoin(): void {
         </div>
 
         <div class="space-y-3 rounded-lg border border-border bg-secondary/30 p-3">
-          <!-- Factions count (2..6) -->
+          <!-- Factions count (2..10) -->
           <div class="space-y-1.5">
             <div class="flex items-center justify-between text-xs">
               <span class="font-medium text-foreground">Фракции</span>
@@ -679,7 +682,7 @@ function launchJoin(): void {
                 {{ factionCount }}
               </span>
             </div>
-            <Slider :model-value="[factionCount]" :min="2" :max="6" :step="1"
+            <Slider :model-value="[factionCount]" :min="2" :max="PLAYABLE_FACTIONS.length" :step="1"
               @update:model-value="(v) => (factionCount = v[0])" />
           </div>
 
@@ -888,7 +891,7 @@ function launchJoin(): void {
                 {{ FACTION_PALETTES[createFaction]?.name }}
               </span>
             </div>
-            <div class="grid grid-cols-6 gap-2">
+            <div class="grid grid-cols-5 gap-2">
               <button v-for="fId in PLAYABLE_FACTIONS" :key="fId" type="button"
                 class="relative flex h-10 items-center justify-center rounded-md border-2 transition-all cursor-pointer"
                 :style="{ backgroundColor: FACTION_PALETTES[fId].tileHex }" :class="createFaction === fId
@@ -948,6 +951,32 @@ function launchJoin(): void {
               необязателен.
             </p>
           </div>
+
+          <button type="button" role="checkbox" :aria-checked="forbidPlayerSaves"
+            class="flex w-full items-center justify-between gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-colors cursor-pointer select-none"
+            :class="forbidPlayerSaves
+              ? 'border-amber-500/50 bg-amber-500/10 text-foreground'
+              : 'border-border bg-secondary/30 text-muted-foreground hover:text-foreground'
+              " @click="forbidPlayerSaves = !forbidPlayerSaves">
+            <span class="flex items-center gap-2 min-w-0">
+              <ShieldOff class="size-4 shrink-0" :class="forbidPlayerSaves ? 'text-amber-300' : 'text-muted-foreground'" />
+              <span class="min-w-0">
+                <span class="block text-xs font-semibold text-foreground leading-tight">
+                  Запретить сохранение игрокам
+                </span>
+                <span class="block text-[10px] text-muted-foreground leading-snug">
+                  Только лидер сможет сохранять партию
+                </span>
+              </span>
+            </span>
+            <span class="flex size-5 shrink-0 items-center justify-center rounded-[5px] border transition-colors"
+              :class="forbidPlayerSaves
+                ? 'border-amber-400 bg-amber-400 text-zinc-950'
+                : 'border-border bg-background'
+                ">
+              <Check v-if="forbidPlayerSaves" class="size-3.5 stroke-[2.75]" />
+            </span>
+          </button>
         </div>
 
         <div v-if="store.onlineError"
@@ -1126,7 +1155,7 @@ function launchJoin(): void {
                 {{ FACTION_PALETTES[joinFaction]?.name }}
               </span>
             </div>
-            <div class="grid grid-cols-6 gap-2">
+            <div class="grid grid-cols-5 gap-2">
               <button v-for="fId in PLAYABLE_FACTIONS" :key="fId" type="button" :disabled="takenJoinFactions.has(fId)"
                 class="relative flex h-10 items-center justify-center rounded-md border-2 transition-all cursor-pointer disabled:opacity-20 disabled:cursor-not-allowed"
                 :style="{ backgroundColor: FACTION_PALETTES[fId].tileHex }" :class="joinFaction === fId && !takenJoinFactions.has(fId)

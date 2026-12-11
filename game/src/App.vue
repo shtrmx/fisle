@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {onBeforeUnmount, onMounted, ref} from 'vue';
+import {defineAsyncComponent, onBeforeUnmount, onMounted, ref} from 'vue';
 import {EntityType} from '@/domain/game/types';
 import {parseRoomCodeFromHash} from '@/infrastructure/multiplayer/wsClient';
 import {useGameStore} from '@/application/stores/useGameStore';
@@ -7,23 +7,48 @@ import {useCameraKeyboardControls} from '@/application/composables/useCameraKeyb
 import GameViewport from '@/presentation/GameViewport.vue';
 import TopHudBar from '@/presentation/TopHudBar.vue';
 import TacticalDock from '@/presentation/TacticalDock.vue';
-import NewGameDialog from '@/presentation/NewGameDialog.vue';
-import PauseMenuDialog from '@/presentation/PauseMenuDialog.vue';
-import DiplomacyDialog from '@/presentation/DiplomacyDialog.vue';
-import CountriesDialog from '@/presentation/CountriesDialog.vue';
-import IncomeBreakdownDialog from '@/presentation/IncomeBreakdownDialog.vue';
-import VictoryDialog from '@/presentation/VictoryDialog.vue';
 import SonnerBanner from '@/presentation/SonnerBanner.vue';
 import LoadingOverlay from '@/presentation/LoadingOverlay.vue';
 import WaitingLobbyOverlay from '@/presentation/WaitingLobbyOverlay.vue';
 import MainMenuOverlay from '@/presentation/MainMenuOverlay.vue';
-import NotificationsDialog from '@/presentation/NotificationsDialog.vue';
-import ChatDialog from '@/presentation/ChatDialog.vue';
-import MatchOverviewDialog from '@/presentation/MatchOverviewDialog.vue';
-import SaveSlotsDialog from '@/presentation/SaveSlotsDialog.vue';
-import MatchHistoryDialog from '@/presentation/MatchHistoryDialog.vue';
-import ShortcutsHelpDialog from '@/presentation/ShortcutsHelpDialog.vue';
 import OfflineIndicator from '@/presentation/OfflineIndicator.vue';
+
+const NewGameDialog = defineAsyncComponent(
+  () => import('@/presentation/NewGameDialog.vue'),
+);
+const PauseMenuDialog = defineAsyncComponent(
+  () => import('@/presentation/PauseMenuDialog.vue'),
+);
+const DiplomacyDialog = defineAsyncComponent(
+  () => import('@/presentation/DiplomacyDialog.vue'),
+);
+const CountriesDialog = defineAsyncComponent(
+  () => import('@/presentation/CountriesDialog.vue'),
+);
+const IncomeBreakdownDialog = defineAsyncComponent(
+  () => import('@/presentation/IncomeBreakdownDialog.vue'),
+);
+const VictoryDialog = defineAsyncComponent(
+  () => import('@/presentation/VictoryDialog.vue'),
+);
+const NotificationsDialog = defineAsyncComponent(
+  () => import('@/presentation/NotificationsDialog.vue'),
+);
+const ChatDialog = defineAsyncComponent(
+  () => import('@/presentation/ChatDialog.vue'),
+);
+const MatchOverviewDialog = defineAsyncComponent(
+  () => import('@/presentation/MatchOverviewDialog.vue'),
+);
+const SaveSlotsDialog = defineAsyncComponent(
+  () => import('@/presentation/SaveSlotsDialog.vue'),
+);
+const MatchHistoryDialog = defineAsyncComponent(
+  () => import('@/presentation/MatchHistoryDialog.vue'),
+);
+const ShortcutsHelpDialog = defineAsyncComponent(
+  () => import('@/presentation/ShortcutsHelpDialog.vue'),
+);
 
 const store = useGameStore();
 const viewportRef = ref<InstanceType<typeof GameViewport> | null>(null);
@@ -223,7 +248,11 @@ function onKeyDown(e: KeyboardEvent): void {
       break;
     case 'Enter':
       e.preventDefault();
-      store.endTurn();
+      if (store.pendingCatapultShot) {
+        store.confirmPendingCatapultShot();
+      } else {
+        store.endTurn();
+      }
       break;
     case 'Digit1':
     case 'Numpad1':
@@ -304,18 +333,20 @@ onBeforeUnmount(() => {
       <TacticalDock @focus-next-unit="handleFocusNextUnit" />
     </template>
     <MainMenuOverlay />
-    <NewGameDialog />
-    <PauseMenuDialog />
-    <DiplomacyDialog />
-    <CountriesDialog />
-    <IncomeBreakdownDialog />
-    <NotificationsDialog />
-    <ChatDialog />
-    <MatchOverviewDialog />
-    <SaveSlotsDialog />
-    <MatchHistoryDialog />
-    <ShortcutsHelpDialog />
-    <VictoryDialog />
+    <NewGameDialog v-if="store.showNewGameDialog" />
+    <PauseMenuDialog v-if="store.showPauseDialog || store.showRulesDialog" />
+    <DiplomacyDialog
+      v-if="store.showDiplomacyDialog || Boolean(store.landPicker)"
+    />
+    <CountriesDialog v-if="store.showCountriesDialog" />
+    <IncomeBreakdownDialog v-if="store.showIncomeDialog" />
+    <NotificationsDialog v-if="store.showNotificationsDialog" />
+    <ChatDialog v-if="store.showChatDialog" />
+    <MatchOverviewDialog v-if="store.showMatchOverviewDialog" />
+    <SaveSlotsDialog v-if="store.showSaveLoadDialog" />
+    <MatchHistoryDialog v-if="store.showHistoryDialog" />
+    <ShortcutsHelpDialog v-if="store.showShortcutsDialog" />
+    <VictoryDialog v-if="store.gameState.winner !== null" />
     <SonnerBanner />
     <WaitingLobbyOverlay />
     <LoadingOverlay />

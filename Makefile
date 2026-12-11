@@ -1,5 +1,5 @@
 DOCKERHUB_USER ?= shtrmx
-VERSION ?= $(shell node -p "require('./game/package.json').version" 2>/dev/null || echo 1.0.0)
+VERSION ?= $(shell node -p "require('./game/package.json').version" 2>/dev/null || echo 1.1.0)
 IMAGE := $(DOCKERHUB_USER)/fisle-game
 DEV_PORT ?= 3001
 

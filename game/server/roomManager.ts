@@ -34,9 +34,13 @@ import {
   getTurnTimeLimitSeconds,
 } from '@/domain/game/rules';
 import {
+  AiDifficulty,
   FactionId,
   GameEventType,
   GameMode,
+  MapSize,
+  ScenarioId,
+  TreeSpawnRate,
   type DiplomaticNotice,
   type GameConfig,
   type GameEvent,
@@ -52,6 +56,7 @@ import type {
   FactionController,
   GameActionPayload,
   GameNotification,
+  LobbyConfigPatch,
   NotificationCategory,
   OnlinePlayerSlot,
   RoomHistoryEntry,
@@ -671,6 +676,12 @@ export class RoomManager {
       case 'room:reassign_faction':
         this.handleReassignFaction(socket, msg.factionId, msg.controller);
         return;
+      case 'room:update_config':
+        this.handleUpdateRoomConfig(socket, msg.config);
+        return;
+      case 'room:start':
+        this.handleStartRoom(socket);
+        return;
       case 'room:set_paused':
         this.handleSetPaused(socket, Boolean(msg.paused));
         return;
@@ -937,7 +948,7 @@ export class RoomManager {
       Math.min(PLAYABLE_FACTIONS.length, Number(rawConfig.factionCount) || 4),
     );
     const humanCount = Math.max(
-      2,
+      1,
       Math.min(factionCount, Number(rawConfig.humanCount) || 2),
     );
     if (!PLAYABLE_FACTIONS.includes(factionId)) {
@@ -956,6 +967,7 @@ export class RoomManager {
       factionCount,
       humanCount,
       riversAndLakes: true,
+      forbidPlayerSaves: Boolean(rawConfig.forbidPlayerSaves),
       seed:
         rawConfig.seed && Number.isFinite(rawConfig.seed) && rawConfig.seed > 0
           ? Math.floor(rawConfig.seed)
@@ -1369,19 +1381,170 @@ export class RoomManager {
       snapshot: this.createSnapshot(room),
     });
 
-    const currentActive = room.players.filter((p) => !p.left);
-    if (currentActive.length >= room.config.humanCount) {
-      this.startRoomMatch(room);
-    } else {
-      this.broadcast(
-        room,
-        {
-          type: 'room:sync',
-          snapshot: this.createSnapshot(room),
-        },
-        playerId,
+    this.broadcast(
+      room,
+      {
+        type: 'room:sync',
+        snapshot: this.createSnapshot(room),
+      },
+      playerId,
+    );
+  }
+
+  private handleUpdateRoomConfig(
+    socket: WsSocket,
+    patch: LobbyConfigPatch,
+  ): void {
+    const ctx = this.getBoundContext(socket);
+    if (!ctx) return;
+    const {room, player} = ctx;
+
+    if (!player.isHost) {
+      sendJson(socket, {
+        type: 'error',
+        code: 'FORBIDDEN',
+        message: 'Только лидер комнаты может менять настройки игры.',
+      });
+      return;
+    }
+
+    if (room.status !== 'WAITING') {
+      sendJson(socket, {
+        type: 'error',
+        code: 'ALREADY_STARTED',
+        message: 'Настройки можно менять только до начала партии.',
+      });
+      return;
+    }
+
+    if (!patch || typeof patch !== 'object') return;
+
+    const activePlayersCount = Math.max(
+      1,
+      room.players.filter((p) => !p.left).length,
+    );
+    const nextConfig: GameConfig = {...room.config};
+
+    if (patch.factionCount !== undefined) {
+      const requested = Math.floor(Number(patch.factionCount));
+      if (Number.isFinite(requested)) {
+        nextConfig.factionCount = Math.max(
+          Math.max(2, activePlayersCount),
+          Math.min(PLAYABLE_FACTIONS.length, requested),
+        );
+      }
+    }
+
+    if (patch.humanCount !== undefined) {
+      const requested = Math.floor(Number(patch.humanCount));
+      if (Number.isFinite(requested)) {
+        nextConfig.humanCount = Math.max(
+          activePlayersCount,
+          Math.min(nextConfig.factionCount, requested),
+        );
+      }
+    } else if (nextConfig.humanCount > nextConfig.factionCount) {
+      nextConfig.humanCount = Math.max(
+        activePlayersCount,
+        nextConfig.factionCount,
       );
     }
+
+    if (
+      patch.mapSize &&
+      (Object.values(MapSize) as string[]).includes(patch.mapSize)
+    ) {
+      nextConfig.mapSize = patch.mapSize;
+    }
+
+    if (
+      patch.scenario &&
+      (Object.values(ScenarioId) as string[]).includes(patch.scenario)
+    ) {
+      nextConfig.scenario = patch.scenario;
+    }
+
+    if (
+      patch.difficulty &&
+      (Object.values(AiDifficulty) as string[]).includes(patch.difficulty)
+    ) {
+      nextConfig.difficulty = patch.difficulty;
+    }
+
+    if (
+      patch.treeSpawnRate &&
+      (Object.values(TreeSpawnRate) as string[]).includes(patch.treeSpawnRate)
+    ) {
+      nextConfig.treeSpawnRate = patch.treeSpawnRate;
+    }
+
+    if (typeof patch.diplomacyEnabled === 'boolean') {
+      nextConfig.diplomacyEnabled = patch.diplomacyEnabled;
+    }
+
+    if (typeof patch.fogOfWar === 'boolean') {
+      nextConfig.fogOfWar = patch.fogOfWar;
+    }
+
+    if (typeof patch.forbidPlayerSaves === 'boolean') {
+      nextConfig.forbidPlayerSaves = patch.forbidPlayerSaves;
+    }
+
+    if (patch.turnTimeLimitSeconds !== undefined) {
+      const parsed = Math.floor(Number(patch.turnTimeLimitSeconds));
+      if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 3600) {
+        nextConfig.turnTimeLimitSeconds = parsed;
+      }
+    }
+
+    room.config = nextConfig;
+    this.touchRoom(room);
+
+    this.broadcast(room, {
+      type: 'room:sync',
+      snapshot: this.createSnapshot(room),
+    });
+  }
+
+  private handleStartRoom(socket: WsSocket): void {
+    const ctx = this.getBoundContext(socket);
+    if (!ctx) return;
+    const {room, player} = ctx;
+
+    if (!player.isHost) {
+      sendJson(socket, {
+        type: 'error',
+        code: 'FORBIDDEN',
+        message: 'Только лидер комнаты может начать игру.',
+      });
+      return;
+    }
+
+    if (room.status !== 'WAITING') {
+      return;
+    }
+
+    const activePlayers = room.players.filter((p) => !p.left);
+    if (activePlayers.length < room.config.humanCount) {
+      sendJson(socket, {
+        type: 'error',
+        code: 'WAITING_PLAYERS',
+        message: `Дождитесь всех игроков (${activePlayers.length}/${room.config.humanCount}) или уменьшите число слотов игроков.`,
+      });
+      return;
+    }
+
+    if (room.config.factionCount < 2) {
+      sendJson(socket, {
+        type: 'error',
+        code: 'TOO_FEW_FACTIONS',
+        message: 'Для начала партии нужно минимум 2 державы.',
+      });
+      return;
+    }
+
+    this.touchRoom(room);
+    this.startRoomMatch(room);
   }
 
   private startRoomMatch(room: ServerRoom): void {
@@ -1616,14 +1779,6 @@ export class RoomManager {
       },
       snapshot,
     });
-
-    if (
-      room.status === 'WAITING' &&
-      room.players.filter((p) => !p.left).length >= room.config.humanCount
-    ) {
-      this.startRoomMatch(room);
-      return;
-    }
 
     this.broadcast(room, {type: 'room:sync', snapshot}, player.playerId);
   }

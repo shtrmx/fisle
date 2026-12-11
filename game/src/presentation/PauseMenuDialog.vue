@@ -527,8 +527,18 @@ function confirmExitSoloMatch(): void {
           class="w-full justify-center gap-2"
           @click="openSaveSlots"
         >
-          <Save class="size-4 text-primary" />
-          <span>Сохранить / Загрузить</span>
+          <Lock
+            v-if="store.isSavingForbiddenForLocalPlayer"
+            class="size-4 text-amber-300"
+          />
+          <Save v-else class="size-4 text-primary" />
+          <span>
+            {{
+              store.isSavingForbiddenForLocalPlayer
+                ? 'Загрузить (сохранение запрещено)'
+                : 'Сохранить / Загрузить'
+            }}
+          </span>
           <span class="font-mono text-xs text-muted-foreground tabular-nums">
             ({{ savedCount }}/{{ MAX_SAVE_SLOTS }})
           </span>

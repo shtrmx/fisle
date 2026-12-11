@@ -83,7 +83,7 @@ onBeforeUnmount(() => {
     <!-- Zone 1: Clickable Active Turn Player, Presence Dot, Turn, Match Time & Turn Countdown -->
     <button
       type="button"
-      class="pointer-events-auto flex h-9 sm:h-10 items-center gap-1.5 sm:gap-2 rounded-lg border border-border bg-card/95 px-2.5 sm:px-3 text-xs text-muted-foreground shadow-lg whitespace-nowrap shrink-0 transition-colors hover:border-primary/60 hover:bg-card cursor-pointer"
+      class="pointer-events-auto flex h-10 sm:h-11 items-center gap-1.5 sm:gap-2 rounded-xl border border-border/90 bg-card/90 px-2.5 sm:px-3.5 text-xs text-muted-foreground shadow-lg backdrop-blur-md whitespace-nowrap shrink-0 transition-colors hover:border-primary/60 hover:bg-card cursor-pointer"
       title="Партия, игроки и территории"
       @click="store.showMatchOverviewDialog = true"
     >
@@ -162,18 +162,18 @@ onBeforeUnmount(() => {
     <!-- Zone 2: Own Treasury & Net Income (Hidden When Viewer Has No Province / Eliminated) -->
     <div
       v-if="store.selectedProvince"
-      class="pointer-events-auto flex h-9 sm:h-10 items-center gap-1 sm:gap-1.5 rounded-lg border border-border bg-card/95 px-1.5 sm:px-2 shadow-lg min-w-0"
+      class="pointer-events-auto flex h-10 sm:h-11 items-center gap-1 sm:gap-1.5 rounded-xl border border-border/90 bg-card/90 px-1.5 sm:px-2.5 shadow-lg backdrop-blur-md min-w-0"
     >
       <Tooltip side="bottom">
         <template #trigger>
           <button
             type="button"
-            class="flex h-7 sm:h-8 items-center gap-1 sm:gap-1.5 rounded-md px-1.5 sm:px-2 transition-colors hover:bg-accent cursor-pointer"
+            class="flex h-8 sm:h-9 items-center gap-1.5 rounded-lg px-2 sm:px-2.5 transition-colors hover:bg-accent cursor-pointer"
             @click="store.showCountriesDialog = true"
           >
-            <Coins class="size-3.5 sm:size-4 text-primary shrink-0" />
+            <Coins class="size-4 text-primary shrink-0" />
             <span
-              class="font-mono text-xs sm:text-sm font-bold tabular-nums text-foreground"
+              class="font-mono text-sm sm:text-[15px] font-bold tabular-nums text-foreground"
             >
               {{ store.selectedProvince.money }}
             </span>
@@ -188,19 +188,19 @@ onBeforeUnmount(() => {
         <template #trigger>
           <button
             type="button"
-            class="flex h-7 sm:h-8 items-center gap-1 sm:gap-1.5 rounded-md px-1.5 sm:px-2 transition-colors hover:bg-accent cursor-pointer"
+            class="flex h-8 sm:h-9 items-center gap-1.5 rounded-lg px-2 sm:px-2.5 transition-colors hover:bg-accent cursor-pointer"
             @click="store.showIncomeDialog = true"
           >
             <TrendingUp
               v-if="store.selectedProvince.netIncome >= 0"
-              class="size-3.5 sm:size-4 text-emerald-400 shrink-0"
+              class="size-4 text-emerald-400 shrink-0"
             />
             <TrendingDown
               v-else
-              class="size-3.5 sm:size-4 text-rose-400 shrink-0"
+              class="size-4 text-rose-400 shrink-0"
             />
             <span
-              class="font-mono text-xs sm:text-sm font-semibold tabular-nums"
+              class="font-mono text-sm sm:text-[15px] font-semibold tabular-nums"
               :class="
                 store.selectedProvince.netIncome >= 0
                   ? 'text-emerald-400'
@@ -217,7 +217,7 @@ onBeforeUnmount(() => {
 
     <!-- Zone 3: Diplomacy, Notifications Bell, Chat (Online), Fullscreen (mobile), Pause Menu -->
     <div
-      class="pointer-events-auto flex h-9 sm:h-10 items-center gap-0.5 sm:gap-1 rounded-lg border border-border bg-card/95 px-1 shadow-lg shrink-0"
+      class="pointer-events-auto flex h-10 sm:h-11 items-center gap-0.5 sm:gap-1 rounded-xl border border-border/90 bg-card/90 px-1 sm:px-1.5 shadow-lg backdrop-blur-md shrink-0"
     >
       <Button
         v-if="store.gameState.config.diplomacyEnabled"

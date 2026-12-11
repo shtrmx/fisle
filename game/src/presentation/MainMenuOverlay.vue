@@ -17,6 +17,7 @@ import {Button} from '@/components/ui/button';
 import GameSetupForm, {
   type SetupHeaderState,
 } from '@/presentation/GameSetupForm.vue';
+import BrandLogo from '@/presentation/BrandLogo.vue';
 import PwaInstallButton from '@/presentation/PwaInstallButton.vue';
 
 const store = useGameStore();
@@ -164,14 +165,10 @@ function handleSetupBack(): void {
         <!-- Home View -->
         <div v-if="view === 'home'" class="space-y-5">
           <div class="flex flex-col items-center gap-2.5">
-            <img
-              src="/favicon.svg"
-              alt="Fisle"
-              class="size-14 select-none drop-shadow-md"
-            />
+            <BrandLogo size-class="size-20" />
             <div class="flex flex-col items-center gap-0.5">
               <h1
-                class="font-display text-center text-2xl font-extrabold tracking-tight text-foreground"
+                class="font-display text-center text-3xl font-extrabold tracking-tight text-foreground"
               >
                 Fisle
               </h1>
