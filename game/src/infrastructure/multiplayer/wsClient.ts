@@ -65,12 +65,43 @@ class MultiplayerWsClient {
   private cachedClientId: string | null = null;
   private reconnectTimer = 0;
   private heartbeatTimer = 0;
+  private pongTimeoutTimer = 0;
   private healthcheckTimer = 0;
   private reconnectAttempts = 0;
   private shouldStayConnected = false;
+  private lifecycleBound = false;
 
   private readonly messageListeners = new Set<MessageListener>();
   private readonly statusListeners = new Set<StatusListener>();
+
+  private bindLifecycleListeners(): void {
+    if (this.lifecycleBound || typeof window === 'undefined') return;
+    this.lifecycleBound = true;
+
+    const handleResume = (): void => {
+      if (!this.shouldStayConnected) return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      if (this.socket && this.socket.readyState === WebSocket.OPEN) {
+        this.sendPingWithWatchdog();
+      } else {
+        void this.forceReconnectNow();
+      }
+    };
+
+    window.addEventListener('online', handleResume);
+    window.addEventListener('pageshow', (event) => {
+      if (event.persisted) {
+        handleResume();
+      }
+    });
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) {
+          handleResume();
+        }
+      });
+    }
+  }
 
   public getClientId(): string {
     if (this.cachedClientId) return this.cachedClientId;
@@ -101,6 +132,7 @@ class MultiplayerWsClient {
   }
 
   public startClientHealthcheck(): void {
+    this.bindLifecycleListeners();
     if (this.healthcheckTimer) return;
     this.healthcheckTimer = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
@@ -234,6 +266,7 @@ class MultiplayerWsClient {
   }
 
   public async connect(): Promise<void> {
+    this.bindLifecycleListeners();
     this.shouldStayConnected = true;
     if (this.socket && this.socket.readyState === WebSocket.OPEN) {
       return;
@@ -247,47 +280,48 @@ class MultiplayerWsClient {
         new Promise<void>((resolve, reject) => {
           try {
             const ws = new WebSocket(this.getWsUrl());
-        this.socket = ws;
+            this.socket = ws;
 
-        ws.onopen = () => {
-          this.reconnectAttempts = 0;
-          this.connectPromise = null;
-          this.emitStatus(true);
-          this.startHeartbeat();
-          resolve();
-        };
+            ws.onopen = () => {
+              this.reconnectAttempts = 0;
+              this.connectPromise = null;
+              this.emitStatus(true);
+              this.startHeartbeat();
+              resolve();
+            };
 
-        ws.onmessage = (event) => {
-          if (typeof event.data !== 'string') return;
-          try {
-            const parsed = JSON.parse(event.data) as ServerWsMessage;
-            for (const listener of this.messageListeners) {
-              listener(parsed);
-            }
-          } catch {
-            // Ignore malformed messages
-          }
-        };
+            ws.onmessage = (event) => {
+              this.clearPongTimeout();
+              if (typeof event.data !== 'string') return;
+              try {
+                const parsed = JSON.parse(event.data) as ServerWsMessage;
+                for (const listener of this.messageListeners) {
+                  listener(parsed);
+                }
+              } catch {
+                // Ignore malformed messages
+              }
+            };
 
-        ws.onclose = () => {
-          this.stopHeartbeat();
-          const wasCurrent = this.socket === ws;
-          if (wasCurrent) {
-            this.socket = null;
-            this.connectPromise = null;
-            this.emitStatus(false);
-            if (this.shouldStayConnected) {
-              this.scheduleReconnect();
-            }
-          }
-        };
+            ws.onclose = () => {
+              this.stopHeartbeat();
+              const wasCurrent = this.socket === ws;
+              if (wasCurrent) {
+                this.socket = null;
+                this.connectPromise = null;
+                this.emitStatus(false);
+                if (this.shouldStayConnected) {
+                  this.scheduleReconnect();
+                }
+              }
+            };
 
-        ws.onerror = () => {
-          if (this.connectPromise) {
-            this.connectPromise = null;
-            reject(new Error('Не удалось подключиться к серверу.'));
-          }
-        };
+            ws.onerror = () => {
+              if (this.connectPromise) {
+                this.connectPromise = null;
+                reject(new Error('Не удалось подключиться к серверу.'));
+              }
+            };
           } catch (err) {
             this.connectPromise = null;
             reject(err);
@@ -298,16 +332,44 @@ class MultiplayerWsClient {
     return this.connectPromise;
   }
 
+  private clearPongTimeout(): void {
+    if (this.pongTimeoutTimer) {
+      window.clearTimeout(this.pongTimeoutTimer);
+      this.pongTimeoutTimer = 0;
+    }
+  }
+
+  private sendPingWithWatchdog(): void {
+    const activeSocket = this.socket;
+    if (!activeSocket || activeSocket.readyState !== WebSocket.OPEN) return;
+    this.sendRaw({type: 'ping'});
+    this.clearPongTimeout();
+    this.pongTimeoutTimer = window.setTimeout(() => {
+      this.pongTimeoutTimer = 0;
+      if (this.socket === activeSocket) {
+        try {
+          activeSocket.close(4000, 'Heartbeat timeout');
+        } catch {
+          // Force cleanup on broken socket
+          this.socket = null;
+          this.emitStatus(false);
+          if (this.shouldStayConnected) {
+            this.scheduleReconnect();
+          }
+        }
+      }
+    }, 6500);
+  }
+
   private startHeartbeat(): void {
     this.stopHeartbeat();
     this.heartbeatTimer = window.setInterval(() => {
-      if (this.socket && this.socket.readyState === WebSocket.OPEN) {
-        this.sendRaw({type: 'ping'});
-      }
-    }, 20000);
+      this.sendPingWithWatchdog();
+    }, 15_000);
   }
 
   private stopHeartbeat(): void {
+    this.clearPongTimeout();
     if (this.heartbeatTimer) {
       window.clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = 0;
@@ -319,7 +381,8 @@ class MultiplayerWsClient {
     const saved = this.loadSavedSession();
     if (!saved) return;
 
-    const delayMs = Math.min(8000, 900 * Math.pow(1.6, this.reconnectAttempts));
+    const baseDelay = Math.min(6000, 700 * Math.pow(1.5, this.reconnectAttempts));
+    const jitter = baseDelay * (0.85 + Math.random() * 0.3);
     this.reconnectAttempts++;
     this.reconnectTimer = window.setTimeout(async () => {
       this.reconnectTimer = 0;
@@ -335,7 +398,42 @@ class MultiplayerWsClient {
       } catch {
         this.scheduleReconnect();
       }
-    }, delayMs);
+    }, Math.round(jitter));
+  }
+
+  public async forceReconnectNow(): Promise<void> {
+    if (!this.shouldStayConnected && !this.loadSavedSession()) return;
+    this.shouldStayConnected = true;
+    if (this.reconnectTimer) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = 0;
+    }
+    this.reconnectAttempts = 0;
+
+    if (this.socket && this.socket.readyState !== WebSocket.OPEN) {
+      const stale = this.socket;
+      this.socket = null;
+      this.connectPromise = null;
+      try {
+        stale.close();
+      } catch {
+        // Ignore stale socket close error
+      }
+    }
+
+    try {
+      await this.connect();
+      const latest = this.loadSavedSession();
+      if (latest) {
+        this.sendRaw({
+          type: 'room:reconnect',
+          code: latest.roomCode,
+          playerId: latest.playerId,
+        });
+      }
+    } catch {
+      this.scheduleReconnect();
+    }
   }
 
   public disconnect(): void {

@@ -267,10 +267,9 @@ export class AntiyoyThreeScene {
     this.scene.background = new THREE.Color('#090b0f');
 
     const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmremGenerator.fromScene(
-      new RoomEnvironment(),
-      0.04,
-    ).texture;
+    const roomEnv = new RoomEnvironment();
+    this.scene.environment = pmremGenerator.fromScene(roomEnv, 0.04).texture;
+    roomEnv.dispose();
     pmremGenerator.dispose();
 
     this.cameraRig = new OrthographicCameraRig(
@@ -2255,6 +2254,79 @@ export class AntiyoyThreeScene {
     this.cameraRig.focusOnWorldPoint(node.worldX, node.worldZ, minZoom);
   }
 
+  public pickHexAtScreenCenter(): HexKey | null {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    return this.pickHexAtClientPoint(
+      rect.left + rect.width * 0.5,
+      rect.top + rect.height * 0.5,
+    );
+  }
+
+  public setProgrammaticHoverHex(key: HexKey | null): void {
+    if (key === this.hoveredKey) return;
+    this.hoveredKey = key;
+    this.updateHoverRingPosition();
+    this.callbacks.onHexHover(key);
+  }
+
+  public findNeighborHexInScreenDirection(
+    fromKey: HexKey | null,
+    dirX: number,
+    dirY: number,
+  ): HexKey | null {
+    const dirLen = Math.hypot(dirX, dirY);
+    if (dirLen === 0) return null;
+    const ux = dirX / dirLen;
+    const uy = dirY / dirLen;
+
+    const anchorKey =
+      fromKey && this.hexNodes.has(fromKey)
+        ? fromKey
+        : this.pickHexAtScreenCenter();
+    if (!anchorKey) {
+      const first = this.hexNodes.keys().next();
+      return first.done ? null : first.value;
+    }
+
+    const originScreen = this.projectHexToScreen(anchorKey, 0.3);
+    if (!originScreen) return anchorKey;
+
+    const searchCandidates = (keys: Iterable<HexKey>): HexKey | null => {
+      let bestKey: HexKey | null = null;
+      let bestScore = -Infinity;
+      for (const nk of keys) {
+        if (nk === anchorKey || !this.hexNodes.has(nk)) continue;
+        const pos = this.projectHexToScreen(nk, 0.3);
+        if (!pos) continue;
+        const dx = pos.x - originScreen.x;
+        const dy = pos.y - originScreen.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist < 4) continue;
+        const dot = (dx * ux + dy * uy) / dist;
+        if (dot <= 0.25) continue;
+        const score = dot * 100 - dist * 0.08;
+        if (score > bestScore) {
+          bestScore = score;
+          bestKey = nk;
+        }
+      }
+      return bestKey;
+    };
+
+    const immediateNeighbor = searchCandidates(getNeighborKeys(anchorKey));
+    if (immediateNeighbor) return immediateNeighbor;
+
+    // Fallback across radius-2 ring when stepping across small water gaps
+    const ring2 = new Set<HexKey>();
+    for (const n1 of getNeighborKeys(anchorKey)) {
+      for (const n2 of getNeighborKeys(n1)) {
+        ring2.add(n2);
+      }
+    }
+    return searchCandidates(ring2) ?? anchorKey;
+  }
+
   /**
    * Smoothly glides the camera to the faction's primary territory ONLY if none
    * of its owned hexes are currently comfortably inside the camera viewport.
@@ -2751,6 +2823,7 @@ export class AntiyoyThreeScene {
     this.borderMaterial.dispose();
     this.figurineFactory.dispose();
     this.materials.dispose();
+    this.scene.environment?.dispose();
     this.renderer.dispose();
     if (dom.parentElement === this.container) {
       this.container.removeChild(dom);

@@ -21,6 +21,17 @@ import {
   isSiegeDamageableCell,
 } from '@/domain/game/gameEngine';
 import {
+  appendReplayFrame,
+  createReplayFrame,
+  deriveReplayTransitionEvents,
+  getReplayFrameDelayMs,
+  hasReplayableVisualEvent,
+  summarizeReplayEvents,
+  type ReplayFrame,
+  type ReplayFrameKind,
+  type ReplaySpeed,
+} from '@/domain/game/replay';
+import {
   cancelDiplomaticSubsidy as domainCancelSubsidy,
   canFormFriendship,
   declareWar as domainDeclareWar,
@@ -58,6 +69,7 @@ import {
   isAmmoAllowedForEntity,
   isCatapult,
   isProtectedCountryCell,
+  isTree,
   isUnit,
   PLAYABLE_FACTIONS,
   REGENERATOR_COST,
@@ -177,12 +189,21 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     targetKey: HexKey;
     ammoType: CatapultAmmoType;
   } | null>(null);
+  const firedCatapultTurnStamp = ref('');
+  const firedCatapultKeysThisTurn = ref<Set<HexKey>>(new Set());
   const activeTool = ref<ActiveToolType | null>(null);
   const hoveredHexKey = ref<HexKey | null>(null);
   const toastMessage = ref<string | null>(null);
   const sonnerItems = ref<SonnerItem[]>([]);
 
   const undoStack = shallowRef<GameState[]>([]);
+  const replayFrames = shallowRef<ReplayFrame[]>([]);
+  const isReplayActive = ref(false);
+  const replayIndex = ref(0);
+  const replayPlaying = ref(false);
+  const replaySpeed = ref<ReplaySpeed>(1);
+  const savedPostMatchState = shallowRef<GameState | null>(null);
+  let replayTimerId: number | null = null;
   const isAiThinking = ref(false);
   const latestEvents = shallowRef<GameEvent[]>([]);
   const boardVersion = ref(1);
@@ -219,7 +240,7 @@ export const useGameStore = defineStore('antiyoyGame', () => {
   const turnTimeLimitSeconds = computed(() =>
     getTurnTimeLimitSeconds(gameState.value.config),
   );
-  const MIN_LOADING_ANIMATION_MS = 3200;
+  const MIN_LOADING_ANIMATION_MS = 3400;
   const POST_READY_READ_PAUSE_MS = 950;
   const isLoading = ref(true);
   const loadingLabel = ref('Подготовка карты...');
@@ -260,14 +281,11 @@ export const useGameStore = defineStore('antiyoyGame', () => {
       onDone?.();
       return;
     }
-    const prefersReducedMotion =
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const elapsed = Math.max(0, Date.now() - loadingShownAt);
-    const remaining = prefersReducedMotion
-      ? Math.max(600, 1400 - elapsed)
-      : Math.max(POST_READY_READ_PAUSE_MS, MIN_LOADING_ANIMATION_MS - elapsed);
+    const remaining = Math.max(
+      POST_READY_READ_PAUSE_MS,
+      MIN_LOADING_ANIMATION_MS - elapsed,
+    );
 
     pendingReadyCallback = onDone ?? (() => {});
     loadingDismissTimer = window.setTimeout(() => {
@@ -673,8 +691,14 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     );
   });
 
+  const hasReplayFrames = computed(() => replayFrames.value.length >= 2);
+
   const visibleHexSet = computed<Set<HexKey> | null>(() => {
-    if (!gameState.value.config.fogOfWar || isViewerEliminated.value) {
+    if (
+      !gameState.value.config.fogOfWar ||
+      isViewerEliminated.value ||
+      isReplayActive.value
+    ) {
       return null;
     }
     void boardVersion.value;
@@ -698,6 +722,7 @@ export const useGameStore = defineStore('antiyoyGame', () => {
   );
 
   const isHumanTurn = computed(() => {
+    if (isReplayActive.value) return false;
     if (isOnlineMode.value) {
       return (
         roomStatus.value === 'PLAYING' &&
@@ -802,8 +827,7 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     if (
       !cell ||
       cell.faction !== viewerFactionId.value ||
-      !isCatapult(cell.entity) ||
-      cell.unitMoved
+      !isCatapult(cell.entity)
     ) {
       return null;
     }
@@ -853,9 +877,27 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     const viewer = viewerFactionId.value;
     let count = 0;
     for (const k of pendingCatapultBlastSet.value) {
+      if (k === pending.catapultKey) continue;
       const c = gameState.value.cells[k];
       if (!c) continue;
       if (visibleHexSet.value && !visibleHexSet.value.has(k)) continue;
+      if (isSiegeDamageableCell(gameState.value, viewer, c, pending.ammoType)) {
+        count++;
+      }
+    }
+    return count;
+  });
+
+  const pendingCatapultFriendlyHitCount = computed<number>(() => {
+    void boardVersion.value;
+    const pending = pendingCatapultShot.value;
+    if (!isHumanTurn.value || !pending) return 0;
+    const viewer = viewerFactionId.value;
+    let count = 0;
+    for (const k of pendingCatapultBlastSet.value) {
+      if (k === pending.catapultKey) continue;
+      const c = gameState.value.cells[k];
+      if (!c || c.faction !== viewer || isTree(c.entity)) continue;
       if (isSiegeDamageableCell(gameState.value, viewer, c, pending.ammoType)) {
         count++;
       }
@@ -951,6 +993,29 @@ export const useGameStore = defineStore('antiyoyGame', () => {
       : isHumanTurn.value && undoStack.value.length > 0,
   );
 
+  function getCurrentTurnStamp(): string {
+    return `${gameState.value.turn}:${gameState.value.activeFactionIndex}`;
+  }
+
+  function hasCatapultFiredThisTurn(key: HexKey): boolean {
+    return (
+      firedCatapultTurnStamp.value === getCurrentTurnStamp() &&
+      firedCatapultKeysThisTurn.value.has(key)
+    );
+  }
+
+  function markCatapultFiredThisTurn(key: HexKey): void {
+    const stamp = getCurrentTurnStamp();
+    if (firedCatapultTurnStamp.value !== stamp) {
+      firedCatapultTurnStamp.value = stamp;
+      firedCatapultKeysThisTurn.value = new Set([key]);
+    } else {
+      const next = new Set(firedCatapultKeysThisTurn.value);
+      next.add(key);
+      firedCatapultKeysThisTurn.value = next;
+    }
+  }
+
   const readyUnitsCount = computed(() => {
     void boardVersion.value;
     const fId = viewerFactionId.value;
@@ -958,7 +1023,12 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     let count = 0;
     for (const key in cells) {
       const c = cells[key];
-      if (c.faction === fId && isUnit(c.entity) && !c.unitMoved) {
+      if (c.faction !== fId || !isUnit(c.entity)) continue;
+      if (isCatapult(c.entity)) {
+        if (!c.unitMoved && !hasCatapultFiredThisTurn(c.key)) {
+          count++;
+        }
+      } else if (!c.unitMoved) {
         count++;
       }
     }
@@ -1135,10 +1205,25 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     ];
   }
 
-  function commitEvents(events: GameEvent[]): void {
+  function commitEvents(
+    events: GameEvent[],
+    options?: {skipReplay?: boolean},
+  ): void {
     latestEvents.value = events;
     bumpBoardVersion();
     triggerEventSounds(events);
+    if (
+      !options?.skipReplay &&
+      !isReplayActive.value &&
+      !showMainMenu.value &&
+      hasReplayableVisualEvent(events)
+    ) {
+      recordReplaySnapshot(
+        summarizeReplayEvents(events, `Ход ${gameState.value.turn}`),
+        events,
+        'ACTION',
+      );
+    }
     for (const ev of events) {
       if (!ev.note) continue;
       // Do not spam notifications when flares or regenerators are placed
@@ -1372,9 +1457,13 @@ export const useGameStore = defineStore('antiyoyGame', () => {
       hoveredHexKey.value = null;
       selectPrimaryProvinceForViewer();
       if (shouldReset) {
+        resetReplayRecording('Начало партии');
         beginLoading('Построение 3D-сцены...');
         mapResetVersion.value++;
       } else {
+        if (replayFrames.value.length === 0) {
+          resetReplayRecording('Подключение к партии');
+        }
         dismissLoading(true);
       }
       boardVersion.value++;
@@ -1523,7 +1612,25 @@ export const useGameStore = defineStore('antiyoyGame', () => {
           roomStatus.value = 'FINISHED';
         }
 
-        commitEvents(msg.events);
+        const recordedTurnBoundary =
+          prevActive !== nextActive || gameState.value.winner !== null;
+        if (recordedTurnBoundary) {
+          recordReplaySnapshot(
+            gameState.value.winner !== null
+              ? 'Финал партии'
+              : `Ход ${gameState.value.turn}`,
+            msg.events,
+            gameState.value.winner !== null ? 'FINAL' : 'TURN',
+          );
+        } else if (hasReplayableVisualEvent(msg.events)) {
+          recordReplaySnapshot(
+            summarizeReplayEvents(msg.events, `Ход ${gameState.value.turn}`),
+            msg.events,
+            'ACTION',
+          );
+        }
+
+        commitEvents(msg.events, {skipReplay: true});
 
         if (
           prevActive !== nextActive &&
@@ -1640,12 +1747,16 @@ export const useGameStore = defineStore('antiyoyGame', () => {
         playerId: savedOnlineSession.playerId,
       })
       .catch(() => {
-        wsClient.clearSession();
-        resetOnlineStateLocally();
-        autoSaveSlot.value = null;
-        showMainMenu.value = true;
         isLoading.value = false;
+        showToast('Нет связи с сервером — пробуем переподключиться…');
+        void wsClient.forceReconnectNow();
       });
+  }
+
+  function retryOnlineReconnect(): void {
+    if (!isOnlineMode.value) return;
+    showToast('Повторное подключение…');
+    void wsClient.forceReconnectNow();
   }
 
   function openNewGameMenu(tab: 'create' | 'join' = 'create'): void {
@@ -2009,6 +2120,7 @@ export const useGameStore = defineStore('antiyoyGame', () => {
       notifications.value = [];
       elapsedSeconds.value = rec.elapsedSeconds;
       turnRemainingSeconds.value = getTurnTimeLimitSeconds(rec.state.config);
+      resetReplayRecording('Загрузка сохранения');
       selectPrimaryProvinceForViewer();
       mapResetVersion.value++;
       boardVersion.value++;
@@ -2081,6 +2193,10 @@ export const useGameStore = defineStore('antiyoyGame', () => {
   }
 
   function exitCurrentMatch(): void {
+    stopReplayTimer();
+    isReplayActive.value = false;
+    savedPostMatchState.value = null;
+    replayFrames.value = [];
     if (isOnlineMode.value) {
       leaveOnlineGame();
       return;
@@ -2171,6 +2287,7 @@ export const useGameStore = defineStore('antiyoyGame', () => {
       notifications.value = [];
       elapsedSeconds.value = 0;
       turnRemainingSeconds.value = getTurnTimeLimitSeconds(merged);
+      resetReplayRecording('Начало партии');
       selectPrimaryProvinceForViewer();
       loadingLabel.value = 'Построение 3D-сцены...';
       mapResetVersion.value++;
@@ -2333,6 +2450,7 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     }
 
     if (isOnlineMode.value) {
+      markCatapultFiredThisTurn(catapultKey);
       wsClient.sendRaw({
         type: 'game:action',
         action: {
@@ -2343,8 +2461,13 @@ export const useGameStore = defineStore('antiyoyGame', () => {
         },
       });
       pendingCatapultShot.value = null;
-      selectedUnitKey.value = null;
       activeTool.value = null;
+      const remainingAfter = prov.money - cost;
+      if (remainingAfter < getCatapultAmmoCost(CatapultAmmoType.STONE)) {
+        selectedUnitKey.value = null;
+      } else if (remainingAfter < cost) {
+        selectedCatapultAmmo.value = CatapultAmmoType.STONE;
+      }
       return;
     }
 
@@ -2356,9 +2479,28 @@ export const useGameStore = defineStore('antiyoyGame', () => {
       ammoType,
     );
     if (events.length > 0) {
+      markCatapultFiredThisTurn(catapultKey);
       pendingCatapultShot.value = null;
-      selectedUnitKey.value = null;
       activeTool.value = null;
+      const updatedCat = gameState.value.cells[catapultKey];
+      const updatedProv = updatedCat?.provinceId
+        ? gameState.value.provinces[updatedCat.provinceId]
+        : null;
+      const minShotCost = getCatapultAmmoCost(CatapultAmmoType.STONE);
+      if (
+        updatedCat &&
+        updatedCat.faction === viewerFactionId.value &&
+        isCatapult(updatedCat.entity) &&
+        updatedProv &&
+        updatedProv.money >= minShotCost
+      ) {
+        selectedUnitKey.value = catapultKey;
+        if (updatedProv.money < getCatapultAmmoCost(selectedCatapultAmmo.value)) {
+          selectedCatapultAmmo.value = CatapultAmmoType.STONE;
+        }
+      } else {
+        selectedUnitKey.value = null;
+      }
       commitEvents(events);
     } else {
       undoStack.value.pop();
@@ -2367,6 +2509,8 @@ export const useGameStore = defineStore('antiyoyGame', () => {
   }
 
   function handleHexClick(key: HexKey): void {
+    if (isReplayActive.value) return;
+
     // 0. Interactive manual land exchange picker mode (works even off-turn in online mode!)
     if (landPicker.value) {
       toggleLandPickerHex(key);
@@ -2696,7 +2840,7 @@ export const useGameStore = defineStore('antiyoyGame', () => {
       selectedProvinceId.value = cell.provinceId;
       activeTool.value = null;
       pendingCatapultShot.value = null;
-      if (isUnit(cell.entity) && !cell.unitMoved) {
+      if (isUnit(cell.entity) && (!cell.unitMoved || isCatapult(cell.entity))) {
         const nextKey = selectedUnitKey.value === key ? null : key;
         selectedUnitKey.value = nextKey;
         if (
@@ -2982,7 +3126,13 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     if (!isHumanTurn.value) return null;
     const fId = viewerFactionId.value;
     const ready = Object.values(gameState.value.cells)
-      .filter((c) => c.faction === fId && isUnit(c.entity) && !c.unitMoved)
+      .filter((c) => {
+        if (c.faction !== fId || !isUnit(c.entity)) return false;
+        if (isCatapult(c.entity)) {
+          return !c.unitMoved && !hasCatapultFiredThisTurn(c.key);
+        }
+        return !c.unitMoved;
+      })
       .map((c) => c.key);
     if (ready.length === 0) return null;
 
@@ -3021,6 +3171,17 @@ export const useGameStore = defineStore('antiyoyGame', () => {
       selectPrimaryProvinceForViewer();
     }
     latestEvents.value = [];
+    if (replayFrames.value.length > 1) {
+      const lastFrame = replayFrames.value[replayFrames.value.length - 1];
+      if (
+        lastFrame &&
+        lastFrame.kind === 'ACTION' &&
+        lastFrame.turn === gameState.value.turn &&
+        lastFrame.activeFaction === getActiveFaction(gameState.value)
+      ) {
+        replayFrames.value = replayFrames.value.slice(0, -1);
+      }
+    }
     boardVersion.value++;
     soundService.playSelect();
   }
@@ -3161,6 +3322,14 @@ export const useGameStore = defineStore('antiyoyGame', () => {
         const step = runSingleAiStep(gameState.value, worldPower);
         if (!step.performed) break;
 
+        if (hasReplayableVisualEvent(step.events)) {
+          recordReplaySnapshot(
+            summarizeReplayEvents(step.events, `Ход ${gameState.value.turn}`),
+            step.events,
+            'ACTION',
+          );
+        }
+
         const strategicChange = hasStrategicChange(step.events);
         if (safetySteps % 4 === 0 || strategicChange) {
           worldPower = evaluateWorldPower(gameState.value);
@@ -3201,6 +3370,7 @@ export const useGameStore = defineStore('antiyoyGame', () => {
           latestEvents.value = pendingHiddenEvents;
           bumpBoardVersion();
         }
+        recordReplaySnapshot('Финал партии', [], 'FINAL');
         break;
       }
 
@@ -3210,6 +3380,13 @@ export const useGameStore = defineStore('antiyoyGame', () => {
           ? [...pendingHiddenEvents, ...turnEvents]
           : turnEvents;
       bumpBoardVersion();
+      recordReplaySnapshot(
+        gameState.value.winner !== null
+          ? 'Финал партии'
+          : `Ход ${gameState.value.turn}`,
+        turnEvents,
+        gameState.value.winner !== null ? 'FINAL' : 'TURN',
+      );
     }
 
     if (token === aiRunToken) {
@@ -3220,10 +3397,176 @@ export const useGameStore = defineStore('antiyoyGame', () => {
       turnRemainingSeconds.value = turnTimeLimitSeconds.value;
       selectPrimaryProvinceForViewer();
       if (gameState.value.winner !== null) {
+        recordReplaySnapshot('Финал партии', [], 'FINAL');
         soundService.playVictory();
       } else {
         flushTurnNoticesForActiveHuman();
       }
+    }
+  }
+
+  function stopReplayTimer(): void {
+    if (replayTimerId !== null) {
+      window.clearTimeout(replayTimerId);
+      replayTimerId = null;
+    }
+    replayPlaying.value = false;
+  }
+
+  function resetReplayRecording(label = 'Начало партии'): void {
+    stopReplayTimer();
+    isReplayActive.value = false;
+    savedPostMatchState.value = null;
+    replayIndex.value = 0;
+    replayFrames.value = [
+      createReplayFrame(0, gameState.value, elapsedSeconds.value, label, [], 'INIT'),
+    ];
+  }
+
+  function recordReplaySnapshot(
+    label: string,
+    events: readonly GameEvent[] = [],
+    kind: ReplayFrameKind = 'TURN',
+  ): void {
+    if (isReplayActive.value || showMainMenu.value) return;
+    replayFrames.value = appendReplayFrame(
+      replayFrames.value,
+      gameState.value,
+      elapsedSeconds.value,
+      label,
+      events,
+      kind,
+    );
+  }
+
+  function scheduleNextReplayTick(): void {
+    if (replayTimerId !== null) {
+      window.clearTimeout(replayTimerId);
+      replayTimerId = null;
+    }
+    if (!isReplayActive.value || !replayPlaying.value) return;
+    if (replayIndex.value >= replayFrames.value.length - 1) {
+      stopReplayTimer();
+      return;
+    }
+    const current = replayFrames.value[replayIndex.value] ?? null;
+    const delayMs = getReplayFrameDelayMs(current, replaySpeed.value);
+    replayTimerId = window.setTimeout(() => {
+      replayTimerId = null;
+      if (!isReplayActive.value || !replayPlaying.value) return;
+      if (replayIndex.value >= replayFrames.value.length - 1) {
+        stopReplayTimer();
+        return;
+      }
+      setReplayFrame(replayIndex.value + 1, {animate: true});
+      if (replayIndex.value < replayFrames.value.length - 1) {
+        scheduleNextReplayTick();
+      } else {
+        stopReplayTimer();
+      }
+    }, delayMs);
+  }
+
+  function startReplayTimer(): void {
+    stopReplayTimer();
+    if (!isReplayActive.value || replayFrames.value.length <= 1) return;
+    replayPlaying.value = true;
+    scheduleNextReplayTick();
+  }
+
+  function setReplayFrame(
+    targetIdx: number,
+    options?: {animate?: boolean},
+  ): void {
+    const frames = replayFrames.value;
+    if (frames.length === 0) return;
+    const prevIdx = replayIndex.value;
+    const prevState = gameState.value;
+    const clamped = Math.max(0, Math.min(frames.length - 1, Math.floor(targetIdx)));
+    replayIndex.value = clamped;
+    const frame = frames[clamped];
+    if (!frame) return;
+
+    const shouldAnimate = Boolean(options?.animate) && clamped === prevIdx + 1;
+    const transitionEvents = shouldAnimate
+      ? deriveReplayTransitionEvents(prevState, frame.state, frame.events)
+      : [];
+
+    gameState.value = cloneGameState(frame.state);
+    latestEvents.value = transitionEvents;
+    selectedUnitKey.value = null;
+    pendingCatapultShot.value = null;
+    activeTool.value = null;
+    boardVersion.value++;
+
+    if (shouldAnimate && transitionEvents.length > 0) {
+      for (const ev of transitionEvents) {
+        if (ev.type === GameEventType.FLARE_LAUNCHED && ev.toKey) {
+          emitAreaPulse(ev.toKey, FLARE_RADIUS, 'flare');
+        } else if (ev.type === GameEventType.REGENERATOR_PLACED && ev.toKey) {
+          emitAreaPulse(ev.toKey, REGENERATOR_RADIUS, 'regenerator');
+        }
+      }
+      if (replaySpeed.value <= 2) {
+        triggerEventSounds(transitionEvents);
+      }
+    }
+  }
+
+  function openReplay(): void {
+    if (replayFrames.value.length === 0) {
+      resetReplayRecording('Финал партии');
+    } else if (gameState.value.winner !== null) {
+      recordReplaySnapshot('Финал партии', [], 'FINAL');
+    }
+    if (replayFrames.value.length === 0) return;
+    savedPostMatchState.value = cloneGameState(gameState.value);
+    isReplayActive.value = true;
+    showPauseDialog.value = false;
+    showCountriesDialog.value = false;
+    showMatchOverviewDialog.value = false;
+    setReplayFrame(0, {animate: false});
+    if (replayFrames.value.length > 1) {
+      startReplayTimer();
+    }
+    soundService.playSelect();
+  }
+
+  function exitReplay(): void {
+    if (!isReplayActive.value) return;
+    stopReplayTimer();
+    isReplayActive.value = false;
+    if (savedPostMatchState.value) {
+      gameState.value = savedPostMatchState.value;
+      savedPostMatchState.value = null;
+      latestEvents.value = [];
+      boardVersion.value++;
+    }
+    soundService.playSelect();
+  }
+
+  function toggleReplayPlayback(): void {
+    if (!isReplayActive.value) return;
+    if (replayPlaying.value) {
+      stopReplayTimer();
+    } else {
+      if (replayIndex.value >= replayFrames.value.length - 1) {
+        setReplayFrame(0, {animate: false});
+      }
+      startReplayTimer();
+    }
+  }
+
+  function stepReplay(delta: number): void {
+    if (!isReplayActive.value) return;
+    stopReplayTimer();
+    setReplayFrame(replayIndex.value + delta, {animate: delta === 1});
+  }
+
+  function setReplaySpeed(speed: ReplaySpeed): void {
+    replaySpeed.value = speed;
+    if (replayPlaying.value) {
+      scheduleNextReplayTick();
     }
   }
 
@@ -3245,6 +3588,13 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     const events = advanceTurn(gameState.value);
     latestEvents.value = events;
     bumpBoardVersion();
+    recordReplaySnapshot(
+      gameState.value.winner !== null
+        ? 'Финал партии'
+        : `Ход ${gameState.value.turn}`,
+      events,
+      gameState.value.winner !== null ? 'FINAL' : 'TURN',
+    );
     soundService.playTurnEnd();
 
     if (gameState.value.winner !== null) {
@@ -3454,6 +3804,7 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     pendingCatapultBlastSet,
     pendingCatapultTargetKey,
     pendingCatapultHitCount,
+    pendingCatapultFriendlyHitCount,
     buildableHexSet,
     hoveredTradingPostPreviewSet,
     demolishHexSet,
@@ -3466,6 +3817,13 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     pendingMessagesCount,
     factionLeaderboard,
     countryStatsOrder,
+    // Replay state
+    replayFrames,
+    isReplayActive,
+    replayIndex,
+    replayPlaying,
+    replaySpeed,
+    hasReplayFrames,
     // Actions
     getToolCost,
     getEntityCountInSelectedProvince,
@@ -3498,6 +3856,7 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     setOnlineGamePaused,
     disbandOnlineRoom,
     leaveOnlineGame,
+    retryOnlineReconnect,
     exitCurrentMatch,
     sendChatMessage,
     openNewGameMenu,
@@ -3532,11 +3891,18 @@ export const useGameStore = defineStore('antiyoyGame', () => {
     transferMoneyBetweenProvinces,
     undoLastAction,
     endTurn,
+    openReplay,
+    exitReplay,
+    setReplayFrame,
+    stepReplay,
+    toggleReplayPlayback,
+    setReplaySpeed,
     setCameraMode,
     cycleCameraMode,
     setCameraZoom,
     syncCameraTelemetry,
     toggleSound,
     setHoveredHex,
+    showToast,
   };
 });

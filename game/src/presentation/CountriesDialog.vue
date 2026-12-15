@@ -10,10 +10,9 @@ import {
 } from 'lucide-vue-next';
 import {
   DiplomaticRelation,
-  EntityType,
   FactionId,
 } from '@/domain/game/types';
-import {ENTITY_META, isCatapult, isUnit} from '@/domain/game/rules';
+import {computeFactionArmyStats} from '@/domain/game/factionMetrics';
 import {useGameStore} from '@/application/stores/useGameStore';
 import ModalDialog from '@/components/ui/dialog/ModalDialog.vue';
 
@@ -28,10 +27,15 @@ function selectMetric(metric: StatMetric): void {
   activeMetric.value = metric;
 }
 
+const isFullRevealMode = computed(
+  () => store.isViewerEliminated || store.gameState.winner !== null,
+);
+
 function isRevealedCountry(
   fId: FactionId,
   rel: DiplomaticRelation,
 ): boolean {
+  if (isFullRevealMode.value) return true;
   if (fId === store.viewerFactionId) return true;
   if (!store.gameState.config.diplomacyEnabled) return false;
   return rel === DiplomaticRelation.FRIEND;
@@ -40,21 +44,7 @@ function isRevealedCountry(
 const armyPowerByFaction = computed<Record<number, number>>(() => {
   if (!store.showCountriesDialog) return {};
   void store.boardVersion;
-  const totals: Record<number, number> = {};
-  for (const cell of Object.values(store.gameState.cells)) {
-    if (cell.faction === FactionId.NEUTRAL || cell.entity === EntityType.NONE) {
-      continue;
-    }
-    if (isUnit(cell.entity)) {
-      const power = isCatapult(cell.entity)
-        ? cell.entity === EntityType.HEAVY_CATAPULT
-          ? 5
-          : 3
-        : Math.max(1, ENTITY_META[cell.entity].strength);
-      totals[cell.faction] = (totals[cell.faction] ?? 0) + power;
-    }
-  }
-  return totals;
+  return computeFactionArmyStats(store.gameState).powerByFaction;
 });
 
 const enrichedLeaderboard = computed(() => {
@@ -81,6 +71,13 @@ const livingCount = computed(
 
 const orderedCountries = computed(() => {
   if (!store.showCountriesDialog) return [];
+  // When spectating / after surrender, sort living leaders first so charts are immediately legible
+  if (isFullRevealMode.value) {
+    return [...enrichedLeaderboard.value].sort((a, b) => {
+      if (a.isEliminated !== b.isEliminated) return a.isEliminated ? 1 : -1;
+      return b.hexCount - a.hexCount;
+    });
+  }
   const byId = new Map(enrichedLeaderboard.value.map((e) => [e.id, e]));
   const result = [];
   const seen = new Set<FactionId>();
@@ -98,6 +95,16 @@ const orderedCountries = computed(() => {
   }
   return result;
 });
+
+function displayCountryName(
+  entry: (typeof enrichedLeaderboard.value)[number],
+): string {
+  const nick = entry.onlineSlot?.nickname;
+  if (entry.id === store.viewerFactionId) {
+    return isFullRevealMode.value ? `${entry.name} (Вы)` : 'Вы';
+  }
+  return nick ?? entry.name;
+}
 
 const viewerEntry = computed(() =>
   enrichedLeaderboard.value.find((c) => c.id === store.viewerFactionId),
@@ -317,10 +324,14 @@ const chartHeading = computed(() => {
 
       <!-- Segmented Metric Switcher -->
       <div
+        role="tablist"
         class="grid w-full grid-cols-3 gap-1 rounded-lg border border-border bg-secondary/45 p-1"
       >
         <button
           type="button"
+          role="tab"
+          data-gamepad-tab
+          :aria-selected="activeMetric === 'income'"
           class="flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-semibold transition-colors cursor-pointer"
           :class="
             activeMetric === 'income'
@@ -335,6 +346,9 @@ const chartHeading = computed(() => {
 
         <button
           type="button"
+          role="tab"
+          data-gamepad-tab
+          :aria-selected="activeMetric === 'territory'"
           class="flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-semibold transition-colors cursor-pointer"
           :class="
             activeMetric === 'territory'
@@ -349,6 +363,9 @@ const chartHeading = computed(() => {
 
         <button
           type="button"
+          role="tab"
+          data-gamepad-tab
+          :aria-selected="activeMetric === 'army'"
           class="flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-semibold transition-colors cursor-pointer"
           :class="
             activeMetric === 'army'
@@ -487,13 +504,21 @@ const chartHeading = computed(() => {
                 class="flex flex-col items-center gap-1 min-w-0"
               >
                 <template v-if="entry.isEliminated">
-                  <Skull class="size-3.5 text-muted-foreground/55" />
+                  <div class="flex items-center gap-1">
+                    <span
+                      v-if="isRevealedCountry(entry.id, entry.relationToViewer)"
+                      class="inline-block size-2.5 shrink-0 rounded-xs border border-white/20 opacity-60"
+                      :style="{backgroundColor: entry.palette.tileHex}"
+                    />
+                    <Skull class="size-3.5 text-muted-foreground/55" />
+                  </div>
                   <span
-                    class="max-w-full truncate text-[10px] text-muted-foreground/55 line-through"
+                    class="max-w-full truncate text-[10px] text-muted-foreground/70 line-through"
+                    :title="displayCountryName(entry)"
                   >
                     {{
                       isRevealedCountry(entry.id, entry.relationToViewer)
-                        ? entry.name
+                        ? displayCountryName(entry)
                         : '???'
                     }}
                   </span>
@@ -515,9 +540,15 @@ const chartHeading = computed(() => {
                         ? 'text-primary'
                         : 'text-foreground'
                     "
-                    :title="entry.name"
+                    :title="displayCountryName(entry)"
                   >
-                    {{ entry.id === store.viewerFactionId ? 'Вы' : entry.name }}
+                    {{ displayCountryName(entry) }}
+                  </span>
+                  <span
+                    v-if="isFullRevealMode && entry.id !== store.viewerFactionId"
+                    class="text-[9.5px] leading-none text-muted-foreground/80"
+                  >
+                    {{ entry.isHuman ? 'Игрок' : 'ИИ' }}
                   </span>
                 </template>
 

@@ -74,13 +74,14 @@ class FigurinePreviewRenderer {
   private camera: THREE.PerspectiveCamera | null = null;
   private materials: TabletopMaterialLibrary | null = null;
   private factory: FigurineFactory | null = null;
-  private readonly extraGeos: THREE.BufferGeometry[] = [];
+  private readonly geoCache = new Map<string, THREE.BufferGeometry>();
   private readonly extraMats: THREE.Material[] = [];
   private ammoStoneMat: THREE.MeshStandardMaterial | null = null;
   private ammoFireCoreMat: THREE.MeshStandardMaterial | null = null;
   private ammoFireOuterMat: THREE.MeshStandardMaterial | null = null;
   private ammoFireTipMat: THREE.MeshStandardMaterial | null = null;
   private demolishAccentMat: THREE.MeshStandardMaterial | null = null;
+  private brandLogoRimMat: THREE.MeshStandardMaterial | null = null;
 
   private readonly slots = new Map<string, PreviewSlot>();
   private isSoftwareGl = false;
@@ -112,7 +113,9 @@ class FigurinePreviewRenderer {
 
       const scene = new THREE.Scene();
       const pmrem = new THREE.PMREMGenerator(renderer);
-      scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      const roomEnv = new RoomEnvironment();
+      scene.environment = pmrem.fromScene(roomEnv, 0.04).texture;
+      roomEnv.dispose();
       pmrem.dispose();
 
       // Studio 3-point lighting with stronger key-to-fill contrast for crisp form definition
@@ -139,7 +142,7 @@ class FigurinePreviewRenderer {
 
       // Subtle shadow-catching ground disc for grounding depth
       const shadowPlane = new THREE.Mesh(
-        this.trackGeo(new THREE.CircleGeometry(0.92, 28)),
+        this.cachedGeo('shadow_disc', () => new THREE.CircleGeometry(0.92, 28)),
         this.trackMat(
           new THREE.ShadowMaterial({
             opacity: 0.4,
@@ -171,9 +174,15 @@ class FigurinePreviewRenderer {
     }
   }
 
-  private trackGeo<T extends THREE.BufferGeometry>(g: T): T {
-    this.extraGeos.push(g);
-    return g;
+  private cachedGeo<T extends THREE.BufferGeometry>(
+    key: string,
+    factory: () => T,
+  ): T {
+    const existing = this.geoCache.get(key);
+    if (existing) return existing as T;
+    const created = factory();
+    this.geoCache.set(key, created);
+    return created;
   }
 
   private trackMat<T extends THREE.Material>(m: T): T {
@@ -201,7 +210,7 @@ class FigurinePreviewRenderer {
       }
 
       const boulder = new THREE.Mesh(
-        this.trackGeo(new THREE.DodecahedronGeometry(0.42, 0)),
+        this.cachedGeo('ammo_stone_boulder', () => new THREE.DodecahedronGeometry(0.42, 0)),
         this.ammoStoneMat,
       );
       boulder.position.y = 0.44;
@@ -209,7 +218,7 @@ class FigurinePreviewRenderer {
       group.add(boulder);
 
       // Two crossed wrought-iron siege bands wrapping the stone
-      const bandGeo = this.trackGeo(new THREE.TorusGeometry(0.425, 0.032, 8, 24));
+      const bandGeo = this.cachedGeo('ammo_stone_band', () => new THREE.TorusGeometry(0.425, 0.032, 8, 24));
       const bandA = new THREE.Mesh(bandGeo, mats.steelDark);
       bandA.position.y = 0.44;
       bandA.rotation.x = Math.PI / 2 - 0.14;
@@ -221,7 +230,7 @@ class FigurinePreviewRenderer {
       group.add(bandB);
 
       // Brass rivets on the strap junctions
-      const rivetGeo = this.trackGeo(new THREE.SphereGeometry(0.048, 8, 6));
+      const rivetGeo = this.cachedGeo('ammo_stone_rivet', () => new THREE.SphereGeometry(0.048, 8, 6));
       const rivetPositions: Array<[number, number, number]> = [
         [0.31, 0.44, 0.31],
         [-0.31, 0.44, -0.31],
@@ -235,14 +244,14 @@ class FigurinePreviewRenderer {
 
       // Grounding stone chips at base
       const chipA = new THREE.Mesh(
-        this.trackGeo(new THREE.DodecahedronGeometry(0.11, 0)),
+        this.cachedGeo('ammo_stone_chip_a', () => new THREE.DodecahedronGeometry(0.11, 0)),
         mats.stoneDark,
       );
       chipA.position.set(-0.34, 0.09, 0.24);
       group.add(chipA);
 
       const chipB = new THREE.Mesh(
-        this.trackGeo(new THREE.DodecahedronGeometry(0.085, 0)),
+        this.cachedGeo('ammo_stone_chip_b', () => new THREE.DodecahedronGeometry(0.085, 0)),
         mats.stoneLight,
       );
       chipB.position.set(0.32, 0.07, -0.22);
@@ -253,11 +262,12 @@ class FigurinePreviewRenderer {
 
     if (tool === 'AMMO_ARROWS') {
       // Dynamic fanned war-arrow volley sheaf bound by a brass-trimmed collar
-      const shaftGeo = this.trackGeo(
-        new THREE.CylinderGeometry(0.024, 0.028, 0.94, 7),
+      const shaftGeo = this.cachedGeo(
+        'ammo_arrow_shaft',
+        () => new THREE.CylinderGeometry(0.024, 0.028, 0.94, 7),
       );
-      const headGeo = this.trackGeo(new THREE.ConeGeometry(0.062, 0.19, 4));
-      const featherGeo = this.trackGeo(new THREE.BoxGeometry(0.12, 0.2, 0.014));
+      const headGeo = this.cachedGeo('ammo_arrow_head', () => new THREE.ConeGeometry(0.062, 0.19, 4));
+      const featherGeo = this.cachedGeo('ammo_arrow_feather', () => new THREE.BoxGeometry(0.12, 0.2, 0.014));
 
       const arrowSpecs: Array<{
         x: number;
@@ -305,14 +315,14 @@ class FigurinePreviewRenderer {
 
       // Leather binding sleeve + brass tension ring
       const collar = new THREE.Mesh(
-        this.trackGeo(new THREE.CylinderGeometry(0.18, 0.19, 0.16, 12)),
+        this.cachedGeo('ammo_arrow_collar', () => new THREE.CylinderGeometry(0.18, 0.19, 0.16, 12)),
         mats.woodDark,
       );
       collar.position.y = -0.04;
       sheaf.add(collar);
 
       const brassRing = new THREE.Mesh(
-        this.trackGeo(new THREE.TorusGeometry(0.19, 0.028, 8, 20)),
+        this.cachedGeo('ammo_arrow_ring', () => new THREE.TorusGeometry(0.19, 0.028, 8, 20)),
         mats.brassBurnished,
       );
       brassRing.rotation.x = Math.PI / 2;
@@ -361,7 +371,7 @@ class FigurinePreviewRenderer {
 
       // Grounded iron crucible base
       const cradle = new THREE.Mesh(
-        this.trackGeo(new THREE.CylinderGeometry(0.24, 0.3, 0.12, 12)),
+        this.cachedGeo('ammo_fire_cradle', () => new THREE.CylinderGeometry(0.24, 0.3, 0.12, 12)),
         mats.steelDark,
       );
       cradle.position.y = 0.06;
@@ -369,14 +379,14 @@ class FigurinePreviewRenderer {
 
       // Glowing molten incendiary sphere
       const core = new THREE.Mesh(
-        this.trackGeo(new THREE.SphereGeometry(0.31, 16, 12)),
+        this.cachedGeo('ammo_fire_core', () => new THREE.SphereGeometry(0.31, 16, 12)),
         this.ammoFireOuterMat,
       );
       core.position.y = 0.38;
       group.add(core);
 
       // Forged iron cage ribs around the burning sphere
-      const ribGeo = this.trackGeo(new THREE.TorusGeometry(0.33, 0.026, 8, 22));
+      const ribGeo = this.cachedGeo('ammo_fire_rib', () => new THREE.TorusGeometry(0.33, 0.026, 8, 22));
       const ribA = new THREE.Mesh(ribGeo, mats.steelDark);
       ribA.position.y = 0.38;
       group.add(ribA);
@@ -396,7 +406,7 @@ class FigurinePreviewRenderer {
       flameCrown.position.y = 0.6;
 
       const mainFlame = new THREE.Mesh(
-        this.trackGeo(new THREE.ConeGeometry(0.18, 0.56, 6)),
+        this.cachedGeo('ammo_fire_main', () => new THREE.ConeGeometry(0.18, 0.56, 6)),
         this.ammoFireCoreMat,
       );
       mainFlame.position.y = 0.24;
@@ -415,7 +425,7 @@ class FigurinePreviewRenderer {
         {x: 0.04, z: -0.15, rotX: -0.26, rotZ: -0.1, scale: 0.78, mat: this.ammoFireTipMat},
         {x: -0.06, z: 0.14, rotX: 0.24, rotZ: 0.14, scale: 0.74, mat: this.ammoFireTipMat},
       ];
-      const tongueGeo = this.trackGeo(new THREE.ConeGeometry(0.13, 0.42, 5));
+      const tongueGeo = this.cachedGeo('ammo_fire_tongue', () => new THREE.ConeGeometry(0.13, 0.42, 5));
       for (const sf of sideFlames) {
         const tongue = new THREE.Mesh(tongueGeo, sf.mat);
         tongue.position.set(sf.x, 0.16, sf.z);
@@ -425,7 +435,7 @@ class FigurinePreviewRenderer {
       }
 
       // Orbiting sparks
-      const sparkGeo = this.trackGeo(new THREE.OctahedronGeometry(0.045, 0));
+      const sparkGeo = this.cachedGeo('ammo_fire_spark', () => new THREE.OctahedronGeometry(0.045, 0));
       const sparkPositions: Array<[number, number, number]> = [
         [0.34, 0.28, 0.12],
         [-0.32, 0.42, -0.14],
@@ -445,14 +455,14 @@ class FigurinePreviewRenderer {
       const isRegen = tool === 'REGENERATOR';
       // Illuminated floating lantern with radiant halo ring (violet for Flare, emerald green for Regenerator)
       const base = new THREE.Mesh(
-        this.trackGeo(new THREE.CylinderGeometry(0.32, 0.38, 0.1, 16)),
+        this.cachedGeo('lantern_base', () => new THREE.CylinderGeometry(0.32, 0.38, 0.1, 16)),
         mats.stoneDark,
       );
       base.position.y = 0.05;
       group.add(base);
 
       const stand = new THREE.Mesh(
-        this.trackGeo(new THREE.CylinderGeometry(0.08, 0.15, 0.16, 8)),
+        this.cachedGeo('lantern_stand', () => new THREE.CylinderGeometry(0.08, 0.15, 0.16, 8)),
         isRegen ? mats.regeneratorRingMat : mats.brassBurnished,
       );
       stand.position.y = 0.15;
@@ -460,14 +470,14 @@ class FigurinePreviewRenderer {
 
       // Tapered light cone strictly underneath the floating orb (y = 0.10 .. 0.66)
       const beam = new THREE.Mesh(
-        this.trackGeo(new THREE.CylinderGeometry(0.08, 0.34, 0.56, 14, 1, true)),
+        this.cachedGeo('lantern_beam', () => new THREE.CylinderGeometry(0.08, 0.34, 0.56, 14, 1, true)),
         isRegen ? mats.regeneratorBeam : mats.flareBeam,
       );
       beam.position.y = 0.38;
       group.add(beam);
 
       const halo = new THREE.Mesh(
-        this.trackGeo(new THREE.TorusGeometry(0.32, 0.034, 8, 24)),
+        this.cachedGeo('lantern_halo', () => new THREE.TorusGeometry(0.32, 0.034, 8, 24)),
         isRegen ? mats.regeneratorRingMat : mats.flareRingMat,
       );
       halo.position.y = 0.92;
@@ -475,7 +485,7 @@ class FigurinePreviewRenderer {
       group.add(halo);
 
       const orb = new THREE.Mesh(
-        this.trackGeo(new THREE.OctahedronGeometry(0.21, 0)),
+        this.cachedGeo('lantern_orb', () => new THREE.OctahedronGeometry(0.21, 0)),
         isRegen ? mats.regeneratorOrbMat : mats.flareOrbMat,
       );
       orb.position.y = 0.92;
@@ -487,14 +497,14 @@ class FigurinePreviewRenderer {
     if (tool === 'DEMOLISH') {
       // Sculpted demolition warhammer resting against a stone masonry block + gold refund coin
       const stoneBlock = new THREE.Mesh(
-        this.trackGeo(new THREE.BoxGeometry(0.46, 0.3, 0.42)),
+        this.cachedGeo('demolish_block', () => new THREE.BoxGeometry(0.46, 0.3, 0.42)),
         mats.stoneLight,
       );
       stoneBlock.position.set(-0.08, 0.15, 0);
       group.add(stoneBlock);
 
       const crackedTop = new THREE.Mesh(
-        this.trackGeo(new THREE.BoxGeometry(0.22, 0.14, 0.2)),
+        this.cachedGeo('demolish_top', () => new THREE.BoxGeometry(0.22, 0.14, 0.2)),
         mats.stoneDark,
       );
       crackedTop.position.set(-0.14, 0.36, -0.06);
@@ -506,13 +516,13 @@ class FigurinePreviewRenderer {
       hammerPivot.rotation.z = -0.42;
 
       const handle = new THREE.Mesh(
-        this.trackGeo(new THREE.CylinderGeometry(0.038, 0.044, 0.78, 8)),
+        this.cachedGeo('demolish_handle', () => new THREE.CylinderGeometry(0.038, 0.044, 0.78, 8)),
         mats.woodDark,
       );
       hammerPivot.add(handle);
 
       const head = new THREE.Mesh(
-        this.trackGeo(new THREE.BoxGeometry(0.36, 0.16, 0.16)),
+        this.cachedGeo('demolish_head', () => new THREE.BoxGeometry(0.36, 0.16, 0.16)),
         mats.steelBright,
       );
       head.position.y = 0.34;
@@ -528,7 +538,7 @@ class FigurinePreviewRenderer {
         );
       }
       const accentBand = new THREE.Mesh(
-        this.trackGeo(new THREE.BoxGeometry(0.12, 0.18, 0.18)),
+        this.cachedGeo('demolish_band', () => new THREE.BoxGeometry(0.12, 0.18, 0.18)),
         this.demolishAccentMat,
       );
       accentBand.position.y = 0.34;
@@ -536,7 +546,7 @@ class FigurinePreviewRenderer {
       group.add(hammerPivot);
 
       const coin = new THREE.Mesh(
-        this.trackGeo(new THREE.CylinderGeometry(0.14, 0.14, 0.045, 16)),
+        this.cachedGeo('demolish_coin', () => new THREE.CylinderGeometry(0.14, 0.14, 0.045, 16)),
         mats.brassBurnished,
       );
       coin.rotation.x = Math.PI / 2;
@@ -570,23 +580,27 @@ class FigurinePreviewRenderer {
       const tiltGroup = new THREE.Group();
       const innerGroup = new THREE.Group();
 
-      const rimGeo = this.trackGeo(
-        new THREE.CylinderGeometry(0.95, 0.97, 0.045, 6),
-      );
-      rimGeo.translate(0, 0.022, 0);
-      const rimMat = this.trackMat(
-        new THREE.MeshStandardMaterial({
-          color: '#1b2b20',
-          roughness: 0.95,
-          metalness: 0.04,
-        }),
-      );
-      innerGroup.add(new THREE.Mesh(rimGeo, rimMat));
+      const rimGeo = this.cachedGeo('brand_logo_rim', () => {
+        const g = new THREE.CylinderGeometry(0.95, 0.97, 0.045, 6);
+        g.translate(0, 0.022, 0);
+        return g;
+      });
+      if (!this.brandLogoRimMat) {
+        this.brandLogoRimMat = this.trackMat(
+          new THREE.MeshStandardMaterial({
+            color: '#1b2b20',
+            roughness: 0.95,
+            metalness: 0.04,
+          }),
+        );
+      }
+      innerGroup.add(new THREE.Mesh(rimGeo, this.brandLogoRimMat));
 
-      const hexGeo = this.trackGeo(
-        new THREE.CylinderGeometry(0.92, 0.94, 0.26, 6),
-      );
-      hexGeo.translate(0, 0.13, 0);
+      const hexGeo = this.cachedGeo('brand_logo_hex', () => {
+        const g = new THREE.CylinderGeometry(0.92, 0.94, 0.26, 6);
+        g.translate(0, 0.13, 0);
+        return g;
+      });
       const hexMesh = new THREE.Mesh(hexGeo, [
         mats.tileSideByFaction[faction],
         mats.tileTopByFaction[faction],
@@ -719,14 +733,33 @@ class FigurinePreviewRenderer {
     slot.ctx2d.drawImage(this.renderer.domElement, 0, 0, w, h);
   }
 
+  private hasAnimatedSlots(): boolean {
+    for (const slot of this.slots.values()) {
+      if (
+        slot.turntable ||
+        slot.handle?.windmillRotor ||
+        slot.handle?.lanternCore ||
+        slot.extraSpinObj
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private ensureLoopRunning(): void {
-    if (this.running) return;
+    if (this.running || !this.hasAnimatedSlots()) return;
     this.running = true;
     this.lastTickMs = performance.now();
 
     const step = () => {
-      if (!this.running || this.slots.size === 0) {
+      if (!this.running || this.slots.size === 0 || !this.hasAnimatedSlots()) {
         this.running = false;
+        return;
+      }
+      if (document.hidden) {
+        this.lastTickMs = performance.now();
+        this.rafId = requestAnimationFrame(step);
         return;
       }
       const now = performance.now();
@@ -756,7 +789,7 @@ class FigurinePreviewRenderer {
           slot.extraSpinObj.rotation.y += dt * 1.0;
           dirty = true;
         }
-        if (dirty) {
+        if (dirty && slot.canvas.width > 0 && slot.canvas.height > 0) {
           this.renderSingleSlot(slot);
         }
       }

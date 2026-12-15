@@ -1,9 +1,15 @@
 <script setup lang="ts">
-import {defineAsyncComponent, onBeforeUnmount, onMounted, ref} from 'vue';
+import {computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref} from 'vue';
 import {EntityType} from '@/domain/game/types';
+import {getAvailableCatapultAmmo} from '@/domain/game/rules';
+import {getNextCycleTool} from '@/domain/input/gamepad';
 import {parseRoomCodeFromHash} from '@/infrastructure/multiplayer/wsClient';
 import {useGameStore} from '@/application/stores/useGameStore';
 import {useCameraKeyboardControls} from '@/application/composables/useCameraKeyboardControls';
+import {
+  useGamepadControls,
+  useGamepadStatus,
+} from '@/application/composables/useGamepadControls';
 import GameViewport from '@/presentation/GameViewport.vue';
 import TopHudBar from '@/presentation/TopHudBar.vue';
 import TacticalDock from '@/presentation/TacticalDock.vue';
@@ -53,10 +59,15 @@ const ShortcutsHelpDialog = defineAsyncComponent(
 const store = useGameStore();
 const viewportRef = ref<InstanceType<typeof GameViewport> | null>(null);
 
+const {isGamepadModeActive} = useGamepadStatus();
+
 function handleFocusNextUnit(): void {
   const key = store.selectNextReadyUnit();
   if (key) {
     viewportRef.value?.focusOnHex(key);
+    if (isGamepadModeActive.value) {
+      viewportRef.value?.setGamepadHoverHex(key);
+    }
   }
 }
 
@@ -64,6 +75,7 @@ function isAnyModalOpen(): boolean {
   return (
     store.showNewGameDialog ||
     store.showPauseDialog ||
+    store.showRulesDialog ||
     store.showDiplomacyDialog ||
     store.showCountriesDialog ||
     store.showIncomeDialog ||
@@ -72,8 +84,69 @@ function isAnyModalOpen(): boolean {
     store.showMatchOverviewDialog ||
     store.showSaveLoadDialog ||
     store.showHistoryDialog ||
-    store.showShortcutsDialog
+    store.showShortcutsDialog ||
+    (store.gameState.winner !== null && !store.isReplayActive)
   );
+}
+
+function closeTopModal(): boolean {
+  if (store.showShortcutsDialog) {
+    store.showShortcutsDialog = false;
+    return true;
+  }
+  if (store.showRulesDialog) {
+    store.showRulesDialog = false;
+    return true;
+  }
+  if (store.showPauseDialog) {
+    store.showPauseDialog = false;
+    return true;
+  }
+  if (store.showDiplomacyDialog) {
+    store.showDiplomacyDialog = false;
+    return true;
+  }
+  if (store.showCountriesDialog) {
+    store.showCountriesDialog = false;
+    return true;
+  }
+  if (store.showIncomeDialog) {
+    store.showIncomeDialog = false;
+    return true;
+  }
+  if (store.showNotificationsDialog) {
+    store.showNotificationsDialog = false;
+    return true;
+  }
+  if (store.showChatDialog) {
+    store.showChatDialog = false;
+    return true;
+  }
+  if (store.showMatchOverviewDialog) {
+    store.showMatchOverviewDialog = false;
+    return true;
+  }
+  if (store.showSaveLoadDialog) {
+    store.showSaveLoadDialog = false;
+    return true;
+  }
+  if (store.showHistoryDialog) {
+    store.showHistoryDialog = false;
+    return true;
+  }
+  if (store.showNewGameDialog) {
+    store.showNewGameDialog = false;
+    return true;
+  }
+  if (store.landPicker) {
+    store.cancelLandPicker();
+    return true;
+  }
+  if (store.isReplayActive) {
+    store.exitReplay();
+    return true;
+  }
+  return false;
 }
 
 function isInActiveGameBoard(): boolean {
@@ -84,6 +157,10 @@ function isInActiveGameBoard(): boolean {
     !isAnyModalOpen()
   );
 }
+
+const showGamepadReticle = computed(
+  () => isGamepadModeActive.value && isInActiveGameBoard(),
+);
 
 function isEditableElement(target: EventTarget | null): boolean {
   return (
@@ -99,6 +176,89 @@ useCameraKeyboardControls({
   pan: (dxPx, dyPx) => viewportRef.value?.panCamera(dxPx, dyPx),
   orbit: (deltaRadians) => viewportRef.value?.orbitCamera(deltaRadians),
   zoom: (factor, immediate) => viewportRef.value?.zoomCamera(factor, immediate),
+});
+
+useGamepadControls({
+  isInActiveGameBoard: () => isInActiveGameBoard(),
+  isAnyModalOpen: () => isAnyModalOpen(),
+  panCamera: (dxPx, dyPx) => viewportRef.value?.panCamera(dxPx, dyPx),
+  orbitCamera: (deltaRadians) => viewportRef.value?.orbitCamera(deltaRadians),
+  zoomCamera: (factor, immediate) =>
+    viewportRef.value?.zoomCamera(factor, immediate),
+  resetCameraView: () => viewportRef.value?.resetCameraView(),
+  pickHexAtScreenCenter: () =>
+    viewportRef.value?.pickHexAtScreenCenter() ?? null,
+  setGamepadHoverHex: (key) => viewportRef.value?.setGamepadHoverHex(key),
+  stepHexInDirection: (dirX, dirY) =>
+    viewportRef.value?.stepHexInDirection(dirX, dirY) ?? null,
+  onBoardConfirm: () => {
+    if (store.pendingCatapultShot) {
+      store.confirmPendingCatapultShot();
+      return;
+    }
+    const targetKey =
+      store.hoveredHexKey ?? viewportRef.value?.pickHexAtScreenCenter() ?? null;
+    if (targetKey) {
+      store.handleHexClick(targetKey);
+    }
+  },
+  onBoardCancel: () => {
+    if (store.landPicker) {
+      store.cancelLandPicker();
+    } else if (store.pendingCatapultShot) {
+      store.cancelPendingCatapultShot();
+    } else if (store.activeTool || store.selectedUnitKey) {
+      store.clearSelection();
+    } else {
+      store.showPauseDialog = true;
+    }
+  },
+  onUndo: () => {
+    if (store.canUndo) {
+      store.undoLastAction();
+    }
+  },
+  onFocusNextUnit: () => handleFocusNextUnit(),
+  onCycleTool: (delta) => {
+    if (store.selectedCatapultCell && store.isHumanTurn) {
+      const ammos = getAvailableCatapultAmmo(store.selectedCatapultCell.entity);
+      if (ammos.length > 1) {
+        const curIdx = ammos.indexOf(store.selectedCatapultAmmo);
+        const nextIdx =
+          ((curIdx === -1 ? 0 : curIdx) + delta + ammos.length) % ammos.length;
+        store.selectCatapultAmmo(ammos[nextIdx]);
+      }
+      return;
+    }
+    if (store.isViewerEliminated) {
+      store.showCountriesDialog = true;
+      return;
+    }
+    const nextTool = getNextCycleTool(store.activeTool, delta);
+    store.selectTool(nextTool, false);
+  },
+  onEndTurnOrSpectatorStats: () => {
+    if (store.isViewerEliminated) {
+      store.showCountriesDialog = !store.showCountriesDialog;
+    } else if (store.pendingCatapultShot) {
+      store.confirmPendingCatapultShot();
+    } else if (store.isHumanTurn) {
+      store.endTurn();
+    }
+  },
+  onTogglePause: () => {
+    if (!store.showMainMenu && !store.isLoading) {
+      store.showPauseDialog = !store.showPauseDialog;
+    }
+  },
+  onCycleCameraMode: () => store.cycleCameraMode(),
+  onCloseTopModal: () => closeTopModal(),
+  onGamepadConnected: (name) => {
+    store.showToast(`Геймпад подключён: ${name}`, 'SYSTEM', 3200);
+  },
+  onGamepadDisconnected: () => {
+    store.showToast('Геймпад отключён', 'SYSTEM', 2400);
+  },
 });
 
 function toggleFullscreen(): void {
@@ -186,6 +346,36 @@ function onKeyDown(e: KeyboardEvent): void {
   }
 
   if (e.altKey) return;
+
+  if (store.isReplayActive) {
+    switch (code) {
+      case 'Escape':
+        store.exitReplay();
+        return;
+      case 'Space':
+        e.preventDefault();
+        store.toggleReplayPlayback();
+        return;
+      case 'ArrowLeft':
+        e.preventDefault();
+        store.stepReplay(-1);
+        return;
+      case 'ArrowRight':
+        e.preventDefault();
+        store.stepReplay(1);
+        return;
+      case 'KeyV':
+        store.cycleCameraMode();
+        return;
+      case 'Digit0':
+      case 'Numpad0':
+      case 'Home':
+        viewportRef.value?.resetCameraView();
+        return;
+      default:
+        return;
+    }
+  }
 
   switch (code) {
     case 'Escape':
@@ -322,7 +512,7 @@ onBeforeUnmount(() => {
 
 <template>
   <main class="relative h-screen w-screen overflow-hidden bg-background">
-    <GameViewport ref="viewportRef" />
+    <GameViewport ref="viewportRef" :show-gamepad-reticle="showGamepadReticle" />
     <template
       v-if="
         !store.showMainMenu &&
@@ -346,7 +536,9 @@ onBeforeUnmount(() => {
     <SaveSlotsDialog v-if="store.showSaveLoadDialog" />
     <MatchHistoryDialog v-if="store.showHistoryDialog" />
     <ShortcutsHelpDialog v-if="store.showShortcutsDialog" />
-    <VictoryDialog v-if="store.gameState.winner !== null" />
+    <VictoryDialog
+      v-if="store.gameState.winner !== null && !store.isReplayActive"
+    />
     <SonnerBanner />
     <WaitingLobbyOverlay />
     <LoadingOverlay />

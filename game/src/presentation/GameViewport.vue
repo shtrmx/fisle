@@ -12,6 +12,15 @@ import {
   type FloatingPopupEvent,
 } from '@/infrastructure/three/antiyoyScene';
 
+const props = withDefaults(
+  defineProps<{
+    showGamepadReticle?: boolean;
+  }>(),
+  {
+    showGamepadReticle: false,
+  },
+);
+
 const store = useGameStore();
 const canvasContainer = ref<HTMLDivElement | null>(null);
 const turnEdgeGlowEl = ref<HTMLDivElement | null>(null);
@@ -174,6 +183,28 @@ function resetCameraView(): void {
   sceneInstance?.resetCameraView();
 }
 
+function pickHexAtScreenCenter(): HexKey | null {
+  return sceneInstance?.pickHexAtScreenCenter() ?? null;
+}
+
+function setGamepadHoverHex(key: HexKey | null): void {
+  sceneInstance?.setProgrammaticHoverHex(key);
+}
+
+function stepHexInDirection(dirX: number, dirY: number): HexKey | null {
+  if (!sceneInstance) return null;
+  const nextKey = sceneInstance.findNeighborHexInScreenDirection(
+    store.hoveredHexKey,
+    dirX,
+    dirY,
+  );
+  if (nextKey) {
+    sceneInstance.setProgrammaticHoverHex(nextKey);
+    sceneInstance.focusOnHex(nextKey);
+  }
+  return nextKey;
+}
+
 defineExpose({
   focusOnHex,
   applyZoomFromUi,
@@ -181,6 +212,9 @@ defineExpose({
   orbitCamera,
   zoomCamera,
   resetCameraView,
+  pickHexAtScreenCenter,
+  setGamepadHoverHex,
+  stepHexInDirection,
 });
 
 onMounted(() => {
@@ -366,6 +400,27 @@ onBeforeUnmount(() => {
       ref="canvasContainer"
       class="h-full w-full cursor-grab active:cursor-grabbing"
     />
+
+    <!-- Subtle Gamepad Board Aim Reticle (Visible Only When Controller Is Actively Navigating the Map) -->
+    <div
+      v-if="props.showGamepadReticle"
+      class="pointer-events-none fixed left-1/2 top-1/2 z-15 -translate-x-1/2 -translate-y-1/2"
+      aria-hidden="true"
+    >
+      <div
+        class="relative flex size-8 items-center justify-center rounded-full border transition-colors duration-120"
+        :class="
+          store.hoveredHexKey
+            ? 'border-primary bg-primary/15 shadow-sm'
+            : 'border-border/80 bg-background/40'
+        "
+      >
+        <span
+          class="size-1.5 rounded-full"
+          :class="store.hoveredHexKey ? 'bg-primary' : 'bg-white/75'"
+        />
+      </div>
+    </div>
 
     <!-- Subtle Active Player Turn Viewport Edge Glow -->
     <div

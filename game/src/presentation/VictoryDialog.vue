@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed} from 'vue';
-import {Clock, Crown, Handshake, Trophy} from 'lucide-vue-next';
+import {Clock, Crown, Film, Handshake, Trophy} from 'lucide-vue-next';
 import {FACTION_PALETTES} from '@/domain/game/rules';
 import {useGameStore} from '@/application/stores/useGameStore';
 import {Button} from '@/components/ui/button';
@@ -47,7 +47,7 @@ const winnerHexes = computed(() => {
 
 <template>
   <div
-    v-if="!store.showMainMenu && winnerPalette"
+    v-if="!store.showMainMenu && !store.isReplayActive && winnerPalette"
     class="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-4"
   >
     <div
@@ -130,18 +130,37 @@ const winnerHexes = computed(() => {
         </div>
       </div>
 
-      <div class="flex items-center justify-center gap-2.5 pt-1">
-        <Button variant="outline" @click="store.showNewGameDialog = true">
+      <div class="flex flex-wrap items-center justify-center gap-2 pt-1">
+        <Button
+          v-if="store.hasReplayFrames"
+          variant="secondary"
+          class="gap-1.5 cursor-pointer"
+          @click="store.openReplay()"
+        >
+          <Film class="size-4" />
+          <span>Реплей</span>
+        </Button>
+        <Button
+          variant="outline"
+          class="cursor-pointer"
+          @click="store.showNewGameDialog = true"
+        >
           Настроить
         </Button>
         <Button
           v-if="store.isOnlineMode"
           variant="default"
+          class="cursor-pointer"
           @click="store.leaveOnlineGame()"
         >
           Выйти
         </Button>
-        <Button v-else variant="default" @click="store.exitCurrentMatch()">
+        <Button
+          v-else
+          variant="default"
+          class="cursor-pointer"
+          @click="store.exitCurrentMatch()"
+        >
           В меню
         </Button>
       </div>

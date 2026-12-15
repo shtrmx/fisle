@@ -26,7 +26,7 @@ export interface ShortcutGroup {
 export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
   {
     id: 'units',
-    title: 'Юниты',
+    title: 'Войска',
     items: [
       {id: 'unit-peasant', keys: ['1'], label: 'Крестьянин'},
       {id: 'unit-spearman', keys: ['2'], label: 'Копейщик'},
@@ -44,7 +44,7 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
   },
   {
     id: 'economy',
-    title: 'Прибыль',
+    title: 'Экономика',
     items: [
       {id: 'eco-farm', keys: ['6'], label: 'Ферма'},
       {id: 'eco-trading-post', keys: ['7'], label: 'Торговый посад'},
@@ -52,18 +52,18 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
   },
   {
     id: 'defense',
-    title: 'Защита',
+    title: 'Оборона',
     items: [
       {id: 'def-tower', keys: ['8'], label: 'Башня'},
-      {id: 'def-strong-tower', keys: ['9'], label: 'Крепкая башня'},
+      {id: 'def-strong-tower', keys: ['9'], label: 'Цитадель'},
     ],
   },
   {
     id: 'extra',
-    title: 'Дополнительно',
+    title: 'Спец',
     items: [
-      {id: 'ext-beacon', keys: ['B'], label: 'Маяк (обзор 5)'},
       {id: 'ext-flare', keys: ['F'], label: 'Свет (разведка)'},
+      {id: 'ext-beacon', keys: ['B'], label: 'Сигнальный маяк'},
       {id: 'ext-regenerator', keys: ['R'], label: 'Регенератор'},
       {id: 'ext-demolish', keys: ['X'], label: 'Снос постройки'},
     ],

@@ -146,21 +146,21 @@ export const TREE_CHOP_BONUS = 3;
 export const FARM_INCOME = 4;
 export const TRADING_POST_BASE_INCOME = 10;
 export const TRADING_POST_FARM_SYNERGY = 2;
-export const TRADING_POST_BASE_COST = 24;
+export const TRADING_POST_BASE_COST = 26;
 export const TRADING_POST_COST_STEP = 8;
 export const TRADING_POST_HEX_COUNT = 3;
 export const HEX_BASE_INCOME = 1;
-export const BASE_FARM_COST = 8;
+export const BASE_FARM_COST = 10;
 export const FARM_COST_STEP = 2;
-export const STARTING_PROVINCE_MONEY = 14;
+export const STARTING_PROVINCE_MONEY = 16;
 export const DEMOLISH_REFUND_RATE = 0.25;
 export const FLARE_COST = 8;
-export const FLARE_RADIUS = 3;
+export const FLARE_RADIUS = 4;
 export const FLARE_DURATION_TURNS = 3;
-export const REGENERATOR_COST = 28;
+export const REGENERATOR_COST = 22;
 export const REGENERATOR_RADIUS = 2;
-export const REGENERATOR_DURATION_TURNS = 3;
-export const REGENERATOR_UPKEEP = 6;
+export const REGENERATOR_DURATION_TURNS = 4;
+export const REGENERATOR_UPKEEP = 4;
 export const REGENERATOR_FARM_BONUS = 4;
 export const REGENERATOR_STRENGTH_BONUS = 1;
 export const TURN_TIME_LIMIT_SECONDS = 600;
@@ -284,7 +284,7 @@ export const ENTITY_META: Record<EntityType, EntityMeta> = {
     income: FARM_INCOME,
     visionRadius: 2,
     description:
-      'Основной источник золота в провинции. Строится рядом со столицей, другой фермой или торговым посадом. Гранича с торговым посадом, дополнительно усиливает его доход на +2 монеты.',
+      'Основа экономики (+4 золота/ход). Строится рядом со столицей, фермой или торговым посадом. Рядом с посадом даёт ещё +2 золота.',
   },
   [EntityType.TRADING_POST]: {
     type: EntityType.TRADING_POST,
@@ -298,7 +298,7 @@ export const ENTITY_META: Record<EntityType, EntityMeta> = {
     income: TRADING_POST_BASE_INCOME,
     visionRadius: 3,
     description:
-      'Крупный торговый узел на 3 смежных гексах (шатры и колокольня) — улучшение существующей фермы. Даёт +10 золота в ход и дополнительно +2 золота за каждую обычную ферму, граничащую с посадом. Лучше строить в защищённом тылу и окружать фермами.',
+      'Торговый центр на 3 гексах поверх фермы. Приносит +10 золота/ход и +2 за каждую соседнюю ферму — идеален для защищённого тыла.',
   },
   [EntityType.TOWER]: {
     type: EntityType.TOWER,
@@ -306,13 +306,13 @@ export const ENTITY_META: Record<EntityType, EntityMeta> = {
     shortLabel: 'Башня',
     strength: 0,
     defense: 2,
-    cost: 10,
+    cost: 12,
     costStep: 3,
-    upkeep: 1,
+    upkeep: 2,
     income: 1,
     visionRadius: 3,
     description:
-      'Надёжное укрепление, дающее защиту 2 своему гексу и всем 6 соседним клеткам. Останавливает крестьян и копейщиков, пробивается бароном, рыцарем или катапультой.',
+      'Даёт защиту 2 себе и 6 соседним гексам. Останавливает крестьян и копейщиков; пробивается бароном, рыцарем или катапультой.',
   },
   [EntityType.STRONG_TOWER]: {
     type: EntityType.STRONG_TOWER,
@@ -320,13 +320,13 @@ export const ENTITY_META: Record<EntityType, EntityMeta> = {
     shortLabel: 'Цитадель',
     strength: 0,
     defense: 3,
-    cost: 24,
+    cost: 26,
     costStep: 5,
     upkeep: 6,
     income: 1,
     visionRadius: 4,
     description:
-      'Мощная крепость, обеспечивающая защиту 3 своему гексу и 6 соседним. Можно возвести поверх обычной башни. Пробивается только рыцарем или разрушается катапультой.',
+      'Усиленная крепость с защитой 3 для себя и 6 соседей (строится на пустой клетке или поверх башни). Пробивается рыцарем или осадой.',
   },
   [EntityType.BEACON]: {
     type: EntityType.BEACON,
@@ -340,7 +340,7 @@ export const ENTITY_META: Record<EntityType, EntityMeta> = {
     income: 1,
     visionRadius: 5,
     description:
-      'Стационарная дозорная вышка, постоянно раскрывающая туман войны в радиусе 5 гексов. Помогает контролировать границы и наводить катапульты на цели.',
+      'Постоянно рассеивает туман войны в радиусе 5 гексов. Помогает контролировать границы и наводить артиллерию.',
   },
   [EntityType.PEASANT]: {
     type: EntityType.PEASANT,
@@ -354,7 +354,7 @@ export const ENTITY_META: Record<EntityType, EntityMeta> = {
     income: 1,
     visionRadius: 2,
     description:
-      'Самый простой юнит: позволяет осваивать свободные территории и рубить лес (+3 золота), но не может побороть других воинов и укрепления.',
+      'Быстро захватывает нейтральные земли и рубит лес (+3 золота сразу). Двух крестьян можно объединить в копейщика.',
   },
   [EntityType.SPEARMAN]: {
     type: EntityType.SPEARMAN,
@@ -368,7 +368,7 @@ export const ENTITY_META: Record<EntityType, EntityMeta> = {
     income: 1,
     visionRadius: 2,
     description:
-      'Базовый боевой отряд. Уверенно побеждает крестьян, пробивает вражеские столицы и прикрывает соседние клетки защитой 2.',
+      'Основной боец фронта. Пробивает крестьян и столицы (защита 1), прикрывает соседние клетки защитой 2.',
   },
   [EntityType.BARON]: {
     type: EntityType.BARON,
@@ -376,13 +376,13 @@ export const ENTITY_META: Record<EntityType, EntityMeta> = {
     shortLabel: 'Барон',
     strength: 3,
     defense: 3,
-    cost: 22,
+    cost: 24,
     costStep: 4,
-    upkeep: 18,
+    upkeep: 14,
     income: 1,
     visionRadius: 2,
     description:
-      'Тяжёлый воин с силой 3. Штурмует башни и копейщиков, защищает прилегающие гексы на уровне цитадели, но требует заметного содержания.',
+      'Тяжёлый штурмовик (сила 3): сокрушает башни и копейщиков и прикрывает соседей защитой 3.',
   },
   [EntityType.KNIGHT]: {
     type: EntityType.KNIGHT,
@@ -390,13 +390,13 @@ export const ENTITY_META: Record<EntityType, EntityMeta> = {
     shortLabel: 'Рыцарь',
     strength: 4,
     defense: 3,
-    cost: 30,
-    costStep: 5,
-    upkeep: 36,
+    cost: 34,
+    costStep: 6,
+    upkeep: 26,
     income: 1,
     visionRadius: 2,
     description:
-      'Элитный штурмовой отряд высшей силы (4). Единственный пехотный юнит, способный напрямую сокрушить цитадель, барона и другого рыцаря.',
+      'Элитный ударный отряд (сила 4). Единственный воин, способный напрямую пробить цитадель, барона и другого рыцаря.',
   },
   [EntityType.CATAPULT]: {
     type: EntityType.CATAPULT,
@@ -404,13 +404,13 @@ export const ENTITY_META: Record<EntityType, EntityMeta> = {
     shortLabel: 'Катапульта',
     strength: 1,
     defense: 1,
-    cost: 18,
+    cost: 20,
     costStep: 4,
-    upkeep: 6,
+    upkeep: 3,
     income: 1,
     visionRadius: 3,
     description:
-      'Полевая осадная машина (дальность 2–5 гексов, урон 1). Сносит башни, фермы и посады, повреждает цитадели и понижает ранг пехоты. В зоне Регенератора получает +1 к урону (итого 2). Можно улучшить до Осадного требушета.',
+      'Мобильная осадная машина (дальность 2–5, урон 1, +1 от Регенератора). Стреляет сколько угодно раз за ход, пока хватает золота на снаряды. Улучшается до требушета.',
   },
   [EntityType.HEAVY_CATAPULT]: {
     type: EntityType.HEAVY_CATAPULT,
@@ -419,12 +419,12 @@ export const ENTITY_META: Record<EntityType, EntityMeta> = {
     strength: 2,
     defense: 2,
     cost: 32,
-    costStep: 8,
-    upkeep: 22,
+    costStep: 6,
+    upkeep: 8,
     income: 1,
     visionRadius: 4,
     description:
-      'Стационарное дальнобойное улучшение: строится только поверх стоящей Катапульты и не может передвигаться. Бьёт на 4–16 гексов (слепая зона 3 гекса) с базовым уроном 2 (сразу разрушает цитадель и сбивает 2 ранга пехоты). В зоне Регенератора получает +1 к урону (итого 3).',
+      'Стационарная дальнобойная батарея поверх катапульты (дальность 4–16, слепая зона 3, урон 2). Без лимита выстрелов за ход (оплата за каждый залп). Открывает зажигательные снаряды.',
   },
 };
 
@@ -484,42 +484,43 @@ export const CATAPULT_AMMO_META: Record<CatapultAmmoType, CatapultAmmoMeta> = {
     type: CatapultAmmoType.STONE,
     label: 'Камень',
     shortLabel: 'Камень',
-    cost: 6,
+    cost: 12,
     maxRange: 16,
     blastRadius: 0,
     durationTurns: 0,
     trebuchetOnly: false,
     description:
-      'Тяжёлый каменный снаряд: максимальная дальность (до 16 гексов у требушета) и полный урон по одной цели, включая цитадели и столицы.',
+      'Точечный удар максимальной дальности (до 16 гексов у требушета). Разрушает столицы (перенос со штрафом казны), цитадели, посады, башни и элитную пехоту, не задевая свои силы.',
   },
   [CatapultAmmoType.ARROWS]: {
     type: CatapultAmmoType.ARROWS,
     label: 'Стрелы',
     shortLabel: 'Стрелы',
-    cost: 14,
+    cost: 24,
     maxRange: 10,
     blastRadius: 3,
     durationTurns: 0,
     trebuchetOnly: false,
     description:
-      'Залп стрел по области радиусом 3 гекса (дальность до 10). Урон чуть ниже камня и не пробивает крепкие цитадели — отлично бьёт по пехоте и фермам.',
+      'Широкий залп радиусом 3 гекса (дальность до 10). Ранит любые юниты и осадные орудия — включая свои — и расчищает лес, но не повреждает постройки.',
   },
   [CatapultAmmoType.FIRE]: {
     type: CatapultAmmoType.FIRE,
     label: 'Огонь',
     shortLabel: 'Огонь',
-    cost: 34,
+    cost: 38,
     maxRange: 8,
     blastRadius: 2,
     durationTurns: 3,
     trebuchetOnly: true,
     description:
-      'Зажигательный снаряд (только требушет, дальность до 8): поджигает область радиусом 2 гекса и наносит по 1 ед. урона каждый ход на протяжении 3 ходов.',
+      'Зажигательный заряд требушета (дальность до 8, радиус 2 гекса на 3 хода, 1 урон/ход). Жжёт любые юниты (включая свои), катапульты и незащищённые фермы/маяки; не трогает столицу, посад, башни и постройки под защитой.',
   },
 };
 
 export const FIRE_ZONE_TICK_DAMAGE = 1;
 export const FIRE_ZONE_TOWN_GOLD_LOSS = 8;
+export const CAPITAL_REBUILD_COST = 20;
 
 export function getAvailableCatapultAmmo(
   entity: EntityType,
@@ -597,7 +598,7 @@ export function getEffectiveCatapultAmmoDamage(
   if (ammo === CatapultAmmoType.STONE) {
     return stoneDmg;
   }
-  // ARROWS: slightly weaker per target than Stone, but strikes a 2-hex radius area
+  // ARROWS: lower per-target damage than Stone, but strikes a wide 3-hex radius area
   if (entity === EntityType.HEAVY_CATAPULT) {
     return Math.max(1, stoneDmg - 1);
   }

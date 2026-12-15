@@ -7,12 +7,13 @@ import {
   Crosshair,
   Eye,
   Footprints,
-  Info,
   RotateCcw,
   Shield,
+  SkipForward,
   Sparkles,
   Swords,
   TrendingUp,
+  Undo2,
 } from 'lucide-vue-next';
 import {
   CatapultAmmoType,
@@ -56,11 +57,11 @@ import {useGameStore} from '@/application/stores/useGameStore';
 import FigurineCanvas3D from '@/presentation/FigurineCanvas3D.vue';
 import HoveredHexInspector from '@/presentation/dock/HoveredHexInspector.vue';
 import SpectatorLandBar from '@/presentation/dock/SpectatorLandBar.vue';
+import ReplayControlBar from '@/presentation/dock/ReplayControlBar.vue';
 import ActiveToolInspector from '@/presentation/dock/ActiveToolInspector.vue';
 import SiegeControlPanel from '@/presentation/dock/SiegeControlPanel.vue';
 import DockUtilityBar from '@/presentation/dock/DockUtilityBar.vue';
-import ModalDialog from '@/components/ui/dialog/ModalDialog.vue';
-import {Button} from '@/components/ui/button';
+import EntityInfoDialog from '@/presentation/EntityInfoDialog.vue';
 import Tooltip from '@/components/ui/tooltip/Tooltip.vue';
 
 const emit = defineEmits<{
@@ -73,7 +74,7 @@ interface ToolGroupDef {
   readonly id: DockGroupId;
   readonly label: string;
   readonly shortcutHint: string;
-  readonly tools: readonly ActiveToolType[];
+  readonly tools: readonly Exclude<ActiveToolType, null>[];
 }
 
 const TOOL_GROUPS: readonly ToolGroupDef[] = [
@@ -91,26 +92,26 @@ const TOOL_GROUPS: readonly ToolGroupDef[] = [
   {
     id: 'siege',
     label: 'Осада',
-    shortcutHint: '8–9',
+    shortcutHint: '5 / T',
     tools: [EntityType.CATAPULT, EntityType.HEAVY_CATAPULT],
   },
   {
     id: 'economy',
     label: 'Экономика',
-    shortcutHint: '5 / T',
+    shortcutHint: '6–7',
     tools: [EntityType.FARM, EntityType.TRADING_POST],
   },
   {
     id: 'defense',
     label: 'Оборона',
-    shortcutHint: '6–7',
+    shortcutHint: '8–9',
     tools: [EntityType.TOWER, EntityType.STRONG_TOWER],
   },
   {
     id: 'extra',
     label: 'Спец',
-    shortcutHint: 'F / R',
-    tools: ['FLARE', 'REGENERATOR'],
+    shortcutHint: 'F/B/R',
+    tools: ['FLARE', EntityType.BEACON, 'REGENERATOR'],
   },
   {
     id: 'demolish',
@@ -249,7 +250,7 @@ function getToolMeta(tool: PreviewToolId): ToolBadgeMeta {
       priceTone: 'emerald',
       affordable: true,
       description:
-        'Снести своё здание (ферму, торговый пост, башню, крепость) или свою катапульту / требушет и вернуть 25% базовой стоимости в казну.',
+        'Снести своё здание (ферму, торговый посад, башню, цитадель, маяк) или осадное орудие и вернуть 25% стоимости в казну.',
       stats: [
         {
           key: 'refund',
@@ -264,12 +265,12 @@ function getToolMeta(tool: PreviewToolId): ToolBadgeMeta {
 
   if (tool === 'FLARE') {
     return {
-      title: 'Маяк',
-      shortTitle: 'Маяк',
+      title: 'Свет (разведка)',
+      shortTitle: 'Свет',
       costLabel: String(FLARE_COST),
       priceTone: 'gold',
       affordable: money >= FLARE_COST,
-      description: `Освещает область радиусом ${FLARE_RADIUS} гекса на ${FLARE_DURATION_TURNS} хода, раскрывая туман войны в выбранной точке.`,
+      description: `Временная вспышка радиусом ${FLARE_RADIUS} гекса на ${FLARE_DURATION_TURNS} хода — рассеивает туман войны в любой точке карты.`,
       stats: [
         {
           key: 'rad',
@@ -412,6 +413,23 @@ function getToolMeta(tool: PreviewToolId): ToolBadgeMeta {
       value: `−${meta.upkeep}`,
       tone: 'rose',
     });
+  } else if (tool === EntityType.BEACON) {
+    stats.push({
+      key: 'vis',
+      title: 'Постоянный радиус обзора',
+      icon: Eye,
+      value: String(meta.visionRadius),
+      tone: 'gold',
+    });
+    if (meta.upkeep > 0) {
+      stats.push({
+        key: 'upkeep',
+        title: 'Содержание в ход',
+        icon: Coins,
+        value: `−${meta.upkeep}`,
+        tone: 'rose',
+      });
+    }
   } else {
     stats.push({
       key: 'str',
@@ -444,9 +462,10 @@ function getToolMeta(tool: PreviewToolId): ToolBadgeMeta {
     [EntityType.CATAPULT]: 'Катапульта',
     [EntityType.HEAVY_CATAPULT]: 'Требушет',
     [EntityType.FARM]: 'Ферма',
-    [EntityType.TRADING_POST]: 'Торг. пост',
+    [EntityType.TRADING_POST]: 'Посад',
     [EntityType.TOWER]: 'Башня',
-    [EntityType.STRONG_TOWER]: 'Крепость',
+    [EntityType.STRONG_TOWER]: 'Цитадель',
+    [EntityType.BEACON]: 'Маяк',
   };
 
   return {
@@ -466,6 +485,16 @@ const groupViews = computed<GroupButtonView[]>(() => {
     const idx = groupIndex[grp.id] % grp.tools.length;
     const currentTool = grp.tools[idx];
     const isActive = store.activeTool === currentTool;
+    const variants = grp.tools.map((t) => {
+      const m = getToolMeta(t);
+      return {
+        tool: t,
+        shortTitle: m.shortTitle,
+        costLabel: m.costLabel,
+        affordable: m.affordable,
+        isActive: store.activeTool === t,
+      };
+    });
     return {
       id: grp.id,
       groupLabel: grp.label,
@@ -475,6 +504,7 @@ const groupViews = computed<GroupButtonView[]>(() => {
       total: grp.tools.length,
       isActive,
       meta: getToolMeta(currentTool),
+      variants,
     };
   });
 });
@@ -484,8 +514,10 @@ const activeInspector = computed<GroupButtonView | null>(() => {
   return groupViews.value.find((g) => g.isActive) ?? null;
 });
 
-const infoModalMeta = computed(() =>
-  infoModalTool.value ? getToolMeta(infoModalTool.value) : null,
+const suppressCardTooltips = computed(
+  () =>
+    Boolean(activeInspector.value) ||
+    Boolean(store.selectedCatapultCell),
 );
 
 function onGroupButtonClick(grpId: DockGroupId): void {
@@ -517,8 +549,13 @@ function clearActiveTool(): void {
   <!-- Desktop Bottom-Left Hovered Hex Inspector (Isolated Reactivity) -->
   <HoveredHexInspector />
 
-  <!-- Eliminated Spectator Bottom Bar -->
-  <SpectatorLandBar v-if="isViewerSpectator" />
+  <!-- Post-Match Interactive Replay Viewer Bar -->
+  <ReplayControlBar v-if="store.isReplayActive" />
+
+  <!-- Eliminated / Finished Match Spectator Bottom Bar -->
+  <SpectatorLandBar
+    v-else-if="isViewerSpectator || store.gameState.winner !== null"
+  />
 
   <!-- Bottom Tactical Dock -->
   <div
@@ -531,7 +568,7 @@ function clearActiveTool(): void {
       @open-info="openInfoModal"
     />
 
-    <!-- Selected Tool Inspector (Clean stats + prominent price + Info) -->
+    <!-- Selected Tool Inspector (Clean single-row stats + price + info) -->
     <ActiveToolInspector
       v-else-if="activeInspector && !store.hudCollapsed"
       :inspector="activeInspector"
@@ -539,187 +576,255 @@ function clearActiveTool(): void {
       @clear-selection="clearActiveTool"
     />
 
-    <!-- Utility Bar: Mobile 2-tier (44px Thumb-Zone Turn Controls) + Desktop Bar -->
+    <!-- Utility Bar: Mobile 2-tier + Tablet Turn Controls + Desktop Collapse & Camera -->
     <DockUtilityBar
       :show-turn-action-controls="showTurnActionControls"
       @focus-next-unit="emit('focusNextUnit')"
     />
 
-    <!-- Main Dock Card: Uniform 6-Card Mobile Grid + Crisp Desktop Row -->
+    <!-- Main Dock Card: Compact 6-Card Mobile Grid + Informative Horizontal Desktop Cards with Inline Turn Actions (lg+) -->
     <div
       v-if="!store.hudCollapsed"
-      class="pointer-events-auto relative w-full max-w-[1060px] rounded-2xl rounded-tl-none sm:rounded-tl-2xl border border-border/90 bg-card/92 p-1.5 sm:px-3.5 sm:py-2.5 shadow-2xl backdrop-blur-md"
+      class="pointer-events-auto relative w-full max-w-[1060px] lg:max-w-[1340px] rounded-2xl rounded-tl-none sm:rounded-tl-2xl border border-border/90 bg-card/92 p-1.5 sm:px-3 sm:py-2 lg:px-3 lg:py-2 shadow-2xl backdrop-blur-md"
     >
-      <div
-        class="grid grid-cols-6 gap-1 sm:flex sm:items-stretch sm:justify-center sm:gap-2.5"
-      >
+      <div class="flex items-stretch gap-2 lg:gap-2.5">
+        <!-- 6 Tool Group Cards -->
         <div
-          v-for="grp in groupViews"
-          :key="grp.id"
-          class="relative flex min-w-0 flex-col items-stretch sm:shrink-0"
+          class="grid flex-1 grid-cols-6 gap-1 sm:flex sm:items-stretch sm:justify-center sm:gap-2 lg:grid lg:grid-cols-6 lg:gap-2 min-w-0"
         >
-          <Tooltip side="top">
+          <div
+            v-for="grp in groupViews"
+            :key="grp.id"
+            class="relative flex min-w-0 flex-col items-stretch sm:shrink-0 lg:shrink"
+          >
+            <Tooltip side="top" :disabled="suppressCardTooltips">
+              <template #trigger>
+                <button
+                  type="button"
+                  class="group relative flex h-[76px] sm:h-[84px] lg:h-[68px] w-full sm:w-[96px] lg:w-full flex-col lg:flex-row items-center justify-between lg:justify-start lg:gap-2 rounded-xl border px-1 pt-1.5 pb-1.5 sm:px-2 sm:pt-1.5 sm:pb-1.5 lg:px-2 lg:py-1.5 transition-all duration-150 active:scale-[0.98] cursor-pointer overflow-hidden text-left"
+                  :class="[
+                    grp.isActive
+                      ? 'border-primary bg-primary/15 ring-1 ring-primary/60 shadow-sm'
+                      : 'border-border/75 bg-secondary/50 hover:border-border hover:bg-secondary/75',
+                    !grp.meta.affordable && !grp.isActive
+                      ? 'opacity-55 hover:opacity-85'
+                      : '',
+                  ]"
+                  :aria-label="`${grp.meta.title} (${grp.meta.costLabel})`"
+                  @click="onGroupButtonClick(grp.id)"
+                >
+                  <!-- Mobile & Tablet (< lg) Corner Shortcut & Price -->
+                  <span
+                    class="hidden sm:inline-block lg:hidden absolute top-1.5 left-2 font-mono text-[10px] font-semibold leading-none text-muted-foreground/75"
+                  >
+                    {{ grp.shortcutHint }}
+                  </span>
+
+                  <span
+                    class="lg:hidden absolute top-1.5 right-1.5 sm:right-2 font-mono text-[11px] sm:text-xs font-black leading-none tabular-nums"
+                    :class="
+                      grp.meta.priceTone === 'emerald'
+                        ? 'text-emerald-400'
+                        : grp.meta.affordable
+                          ? 'text-amber-300'
+                          : 'text-rose-400'
+                    "
+                  >
+                    {{ grp.meta.costLabel }}
+                  </span>
+
+                  <!-- 3D Rotating Figurine Preview (Centered on <lg, Compact Left on lg+) -->
+                  <div
+                    class="mt-2 sm:mt-1.5 lg:mt-0 flex size-[50px] sm:size-[56px] lg:size-[42px] xl:size-[46px] shrink-0 items-center justify-center"
+                  >
+                    <FigurineCanvas3D
+                      :tool="grp.currentTool"
+                      :faction="store.viewerFactionId"
+                      :size="56"
+                      class="size-[50px] sm:size-[56px] lg:size-[42px] xl:size-[46px]"
+                    />
+                  </div>
+
+                  <!-- Desktop (lg+) Compact Informative Card Content -->
+                  <div
+                    class="hidden lg:flex min-w-0 flex-1 flex-col justify-between h-full py-0.5"
+                  >
+                    <!-- Top Row: Clear Name + Crisp Unboxed Price -->
+                    <div class="flex items-baseline justify-between gap-1 min-w-0">
+                      <span
+                        class="truncate text-[11.5px] xl:text-xs font-bold leading-tight text-foreground"
+                      >
+                        {{ grp.meta.shortTitle }}
+                      </span>
+                      <span
+                        class="shrink-0 font-mono text-[11.5px] xl:text-xs font-black leading-none tabular-nums"
+                        :class="
+                          grp.meta.priceTone === 'emerald'
+                            ? 'text-emerald-400'
+                            : grp.meta.affordable
+                              ? 'text-amber-300'
+                              : 'text-rose-400'
+                        "
+                      >
+                        {{ grp.meta.costLabel }}
+                      </span>
+                    </div>
+
+                    <!-- Middle Row: Key Stats (Strength / Move / Income / Defense / Upkeep) -->
+                    <div
+                      class="flex items-center gap-1.5 xl:gap-2 overflow-hidden font-mono text-[10px] xl:text-[10.5px] font-semibold leading-none tabular-nums"
+                    >
+                      <span
+                        v-for="stat in grp.meta.stats.slice(0, 3)"
+                        :key="stat.key"
+                        class="inline-flex items-center gap-0.5 shrink-0"
+                        :class="
+                          stat.tone === 'emerald'
+                            ? 'text-emerald-400'
+                            : stat.tone === 'rose'
+                              ? 'text-rose-400'
+                              : stat.tone === 'gold'
+                                ? 'text-amber-300'
+                                : 'text-muted-foreground'
+                        "
+                      >
+                        <component
+                          :is="stat.icon"
+                          class="size-2.5 xl:size-3 shrink-0 opacity-85"
+                        />
+                        <span>{{ stat.value }}</span>
+                      </span>
+                    </div>
+
+                    <!-- Bottom Row: Hotkey Hint + Multi-Variant Dots -->
+                    <div class="flex items-center justify-between gap-1">
+                      <span
+                        class="font-mono text-[9.5px] font-medium leading-none text-muted-foreground/70 truncate"
+                      >
+                        {{ grp.shortcutHint }}
+                      </span>
+                      <div
+                        v-if="grp.total > 1"
+                        class="flex items-center gap-0.5 shrink-0"
+                      >
+                        <span
+                          v-for="dotIdx in grp.total"
+                          :key="`lg-dot-${dotIdx}`"
+                          class="h-[3px] rounded-full transition-all duration-150"
+                          :class="
+                            dotIdx - 1 === grp.index
+                              ? 'w-2.5 bg-primary'
+                              : 'w-1 bg-muted-foreground/45'
+                          "
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Mobile & Tablet (< lg) Multi-variant Dots Indicator -->
+                  <div
+                    v-if="grp.total > 1"
+                    class="flex lg:hidden items-center justify-center gap-1"
+                  >
+                    <span
+                      v-for="dotIdx in grp.total"
+                      :key="dotIdx"
+                      class="h-[3.5px] rounded-full transition-all duration-150"
+                      :class="
+                        dotIdx - 1 === grp.index
+                          ? 'w-3 sm:w-3.5 bg-primary'
+                          : 'w-1 bg-muted-foreground/45'
+                      "
+                    />
+                  </div>
+                  <div v-else class="lg:hidden h-[3.5px]" aria-hidden="true" />
+                </button>
+              </template>
+              <div class="space-y-0.5 text-left">
+                <div class="font-semibold text-foreground">
+                  {{ grp.meta.title }}
+                  <span class="font-mono text-primary ml-1">
+                    {{ grp.meta.costLabel }}
+                  </span>
+                </div>
+                <div class="text-[11px] text-muted-foreground">
+                  {{
+                    grp.total > 1
+                      ? 'Нажмите повторно для переключения варианта'
+                      : grp.groupLabel
+                  }}
+                </div>
+              </div>
+            </Tooltip>
+          </div>
+        </div>
+
+        <!-- Desktop Inline Turn Actions (lg+): Free Unit, Undo, End Turn Right Inside the Dock Bar -->
+        <div
+          v-if="showTurnActionControls"
+          class="hidden lg:flex items-center gap-1.5 border-l border-border/75 pl-2.5 shrink-0"
+        >
+          <Tooltip v-if="store.readyUnitsCount > 0" :disabled="suppressCardTooltips">
             <template #trigger>
               <button
                 type="button"
-                class="group relative flex h-[76px] sm:h-[88px] w-full sm:w-[98px] lg:w-[108px] flex-col items-center justify-between rounded-xl border px-1 pt-1.5 pb-1.5 sm:px-2 sm:pt-2 sm:pb-2 transition-all duration-150 active:scale-[0.97] cursor-pointer overflow-hidden"
-                :class="[
-                  grp.isActive
-                    ? 'border-primary bg-gradient-to-b from-primary/22 via-primary/10 to-background/85 ring-1 ring-primary/65 shadow-[0_0_14px_rgba(234,179,8,0.2)]'
-                    : 'border-border/75 bg-gradient-to-b from-secondary/60 to-background/85 ring-1 ring-inset ring-white/[0.05] hover:border-border hover:from-secondary/80',
-                  !grp.meta.affordable && !grp.isActive
-                    ? 'opacity-55 hover:opacity-85'
-                    : '',
-                ]"
-                :aria-label="grp.meta.title"
-                @click="onGroupButtonClick(grp.id)"
+                class="flex h-[54px] min-w-[44px] flex-col items-center justify-center gap-0.5 rounded-xl border border-border/75 bg-secondary/55 px-2 text-foreground transition-colors hover:bg-accent cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                :disabled="!store.isHumanTurn"
+                aria-label="Выбрать свободного воина"
+                @click="emit('focusNextUnit')"
               >
-                <!-- Desktop Keyboard Shortcut Hint (Subtle Unboxed Corner) -->
-                <span
-                  class="hidden sm:inline-block absolute top-1.5 left-2 font-mono text-[10px] font-semibold leading-none text-muted-foreground/75"
-                >
-                  {{ grp.shortcutHint }}
+                <Crosshair class="size-4 shrink-0 text-primary" />
+                <span class="font-mono text-[11px] font-bold leading-none tabular-nums">
+                  {{ store.readyUnitsCount }}
                 </span>
-
-                <!-- Unboxed Crisp Price (Top-Right, Never Clips 3D Figurine) -->
-                <span
-                  class="absolute top-1.5 right-1.5 sm:right-2 font-mono text-[11px] sm:text-xs font-black leading-none tabular-nums drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]"
-                  :class="
-                    grp.meta.priceTone === 'emerald'
-                      ? 'text-emerald-400'
-                      : grp.meta.affordable
-                        ? 'text-amber-300'
-                        : 'text-rose-400'
-                  "
-                >
-                  {{ grp.meta.costLabel }}
-                </span>
-
-                <!-- Larger Centered 3D Rotating Figurine Preview -->
-                <div
-                  class="mt-2 sm:mt-1.5 flex size-[50px] sm:size-[60px] items-center justify-center"
-                >
-                  <FigurineCanvas3D
-                    :tool="grp.currentTool"
-                    :faction="store.viewerFactionId"
-                    :size="60"
-                    class="size-[50px] sm:size-[60px]"
-                  />
-                </div>
-
-                <!-- Multi-variant Dots Indicator -->
-                <div
-                  v-if="grp.total > 1"
-                  class="flex items-center justify-center gap-1"
-                >
-                  <span
-                    v-for="dotIdx in grp.total"
-                    :key="dotIdx"
-                    class="h-[3.5px] rounded-full transition-all duration-150"
-                    :class="
-                      dotIdx - 1 === grp.index
-                        ? 'w-3 sm:w-3.5 bg-primary shadow-[0_0_6px_rgba(234,179,8,0.55)]'
-                        : 'w-1 bg-muted-foreground/45'
-                    "
-                  />
-                </div>
-                <div v-else class="h-[3.5px]" aria-hidden="true" />
               </button>
             </template>
-            <div class="space-y-0.5 text-left">
-              <div class="font-semibold text-foreground">
-                {{ grp.meta.title }}
-                <span class="font-mono text-primary ml-1">
-                  {{ grp.meta.costLabel }}
+            <span>Свободный юнит (Tab)</span>
+          </Tooltip>
+
+          <Tooltip :disabled="suppressCardTooltips">
+            <template #trigger>
+              <button
+                type="button"
+                class="flex h-[54px] min-w-[46px] xl:min-w-[68px] flex-col items-center justify-center gap-0.5 rounded-xl border border-border/75 bg-secondary/55 px-2.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                :disabled="!store.canUndo"
+                aria-label="Отменить действие"
+                @click="store.undoLastAction()"
+              >
+                <Undo2 class="size-4 shrink-0" />
+                <span class="hidden xl:inline text-[10.5px] font-semibold leading-none">
+                  Отмена
                 </span>
-              </div>
-              <div class="text-[11px] text-muted-foreground">
-                {{
-                  grp.total > 1
-                    ? 'Нажмите повторно для переключения варианта'
-                    : grp.groupLabel
-                }}
-              </div>
-            </div>
+              </button>
+            </template>
+            <span>Отменить ход (Z)</span>
+          </Tooltip>
+
+          <Tooltip :disabled="suppressCardTooltips">
+            <template #trigger>
+              <button
+                type="button"
+                class="flex h-[54px] items-center justify-center gap-2 rounded-xl bg-primary px-4 xl:px-5 text-xs xl:text-sm font-bold text-primary-foreground shadow-md transition-colors hover:bg-primary/90 active:scale-[0.98] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+                :disabled="!store.isHumanTurn"
+                aria-label="Конец хода"
+                @click="store.endTurn()"
+              >
+                <span>Конец хода</span>
+                <SkipForward class="size-4 shrink-0" />
+              </button>
+            </template>
+            <span>Завершить ход (Enter)</span>
           </Tooltip>
         </div>
       </div>
     </div>
   </div>
 
-  <!-- Unit / Building / Ammo Info Modal -->
-  <ModalDialog
+  <!-- Detailed Unit / Building / Ammo Info Modal -->
+  <EntityInfoDialog
     :open="infoModalTool !== null"
-    :title="infoModalMeta?.title ?? 'Информация'"
-    content-class="w-[min(92vw,380px)]"
+    :tool="infoModalTool"
+    :faction="store.viewerFactionId"
     @update:open="(val) => { if (!val) infoModalTool = null; }"
-  >
-    <div v-if="infoModalTool && infoModalMeta" class="space-y-4">
-      <div class="flex items-center gap-3.5">
-        <div
-          class="flex size-20 shrink-0 items-center justify-center rounded-xl border border-border bg-secondary/45"
-        >
-          <FigurineCanvas3D
-            :tool="infoModalTool"
-            :faction="store.viewerFactionId"
-            :size="76"
-            class="size-[76px]"
-          />
-        </div>
-
-        <div class="min-w-0 flex-1 space-y-2">
-          <div class="flex items-center gap-2">
-            <span
-              class="inline-flex items-center gap-1 font-mono text-lg font-black tabular-nums"
-              :class="
-                infoModalMeta.priceTone === 'emerald'
-                  ? 'text-emerald-400'
-                  : 'text-primary'
-              "
-            >
-              <Coins class="size-4 shrink-0" />
-              {{ infoModalMeta.costLabel }}
-            </span>
-          </div>
-
-          <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span
-              v-for="stat in infoModalMeta.stats"
-              :key="stat.key"
-              :title="stat.title"
-              class="inline-flex items-center gap-1 font-mono text-xs font-semibold tabular-nums"
-              :class="
-                stat.tone === 'emerald'
-                  ? 'text-emerald-400'
-                  : stat.tone === 'rose'
-                    ? 'text-rose-400'
-                    : stat.tone === 'gold'
-                      ? 'text-amber-300'
-                      : 'text-foreground'
-              "
-            >
-              <component :is="stat.icon" class="size-3.5 shrink-0 opacity-85" />
-              <span>{{ stat.value }}</span>
-            </span>
-          </div>
-        </div>
-      </div>
-
-      <p class="text-xs leading-relaxed text-muted-foreground">
-        {{ infoModalMeta.description }}
-      </p>
-
-      <div class="flex justify-end">
-        <Button
-          variant="secondary"
-          size="sm"
-          class="gap-1.5 text-xs"
-          @click="infoModalTool = null"
-        >
-          <Info class="size-3.5" />
-          Понятно
-        </Button>
-      </div>
-    </div>
-  </ModalDialog>
+  />
 </template>

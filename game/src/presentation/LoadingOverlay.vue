@@ -28,13 +28,10 @@ function initDiorama(): void {
 
   const rect = container.getBoundingClientRect();
   const width = Math.max(280, Math.round(rect.width || 320));
-  const height = Math.max(210, Math.round(rect.height || 245));
-  const reducedMotion =
-    typeof window !== 'undefined' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const height = Math.max(220, Math.round(rect.height || 255));
 
   try {
-    diorama = new LoadingDiorama3D(canvas, width, height, reducedMotion);
+    diorama = new LoadingDiorama3D(canvas, width, height);
     if (typeof ResizeObserver !== 'undefined') {
       resizeObserver = new ResizeObserver((entries) => {
         const entry = entries[0];
@@ -65,7 +62,7 @@ watch(
     if (visible) {
       void nextTick(initDiorama);
     } else {
-      disposeDiorama();
+      diorama?.pause();
     }
   },
 );
@@ -81,6 +78,7 @@ onBeforeUnmount(() => {
     leave-active-class="transition-opacity duration-350 ease-out"
     enter-from-class="opacity-0"
     leave-to-class="opacity-0"
+    @after-leave="disposeDiorama"
   >
     <div
       v-if="store.isLoading"
@@ -88,20 +86,6 @@ onBeforeUnmount(() => {
       role="status"
       aria-live="polite"
     >
-      <!-- Ambient Tabletop Radial Glow -->
-      <div
-        class="pointer-events-none absolute size-[360px] rounded-full opacity-35 blur-3xl"
-        style="
-          background: radial-gradient(
-            circle,
-            rgba(108, 179, 115, 0.24) 0%,
-            rgba(56, 189, 248, 0.12) 48%,
-            transparent 72%
-          );
-        "
-        aria-hidden="true"
-      />
-
       <!-- Unified 3D Orthographic Tabletop Diorama: 3 Real 3D Hexes + Beacon, Farm & Spearman -->
       <div
         ref="containerRef"
@@ -167,13 +151,11 @@ onBeforeUnmount(() => {
       <div class="relative z-10 flex flex-col items-center gap-2 text-center">
         <div class="fisle-title-reveal flex flex-col items-center gap-1.5">
           <h1
-            class="font-display text-4xl sm:text-5xl font-black tracking-[0.06em] text-foreground drop-shadow-[0_4px_18px_rgba(234,179,8,0.22)]"
+            class="font-display text-4xl sm:text-5xl font-black tracking-[0.06em] text-foreground"
           >
             Fisle
           </h1>
-          <div
-            class="fisle-title-bar h-0.5 w-14 rounded-full bg-gradient-to-r from-transparent via-primary to-transparent"
-          />
+          <div class="fisle-title-bar h-0.5 w-12 rounded-full bg-primary/80" />
         </div>
 
         <span

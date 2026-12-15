@@ -4,6 +4,7 @@ import {
   Bell,
   Clock,
   Coins,
+  Gamepad2,
   Handshake,
   Hourglass,
   Keyboard,
@@ -16,11 +17,13 @@ import {
   TrendingUp,
 } from 'lucide-vue-next';
 import {useGameStore} from '@/application/stores/useGameStore';
+import {useGamepadStatus} from '@/application/composables/useGamepadControls';
 import {Button} from '@/components/ui/button';
 import Separator from '@/components/ui/separator/Separator.vue';
 import Tooltip from '@/components/ui/tooltip/Tooltip.vue';
 
 const store = useGameStore();
+const {isGamepadConnected, activeGamepadName} = useGamepadStatus();
 const isFullscreen = ref(false);
 
 const provinceIncomeText = computed(() => {
@@ -48,6 +51,13 @@ const activeTurnName = computed(
 
 const activeOnlineSlot = computed(
   () => store.onlinePresenceByFaction[store.activeFactionId] ?? null,
+);
+
+const isActivePlay = computed(
+  () =>
+    !store.isReplayActive &&
+    !store.isViewerEliminated &&
+    store.gameState.winner === null,
 );
 
 function syncFullscreenState(): void {
@@ -78,13 +88,13 @@ onBeforeUnmount(() => {
 
 <template>
   <header
-    class="pointer-events-none fixed inset-x-0 top-0 z-20 flex items-center justify-between gap-1.5 pt-[max(1.25rem,calc(env(safe-area-inset-top)+0.75rem))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:gap-3 sm:px-6 sm:pt-3"
+    class="pointer-events-none fixed inset-x-0 top-0 z-20 flex sm:grid sm:grid-cols-[1fr_auto_1fr] items-center justify-between gap-1.5 pt-[max(1.25rem,calc(env(safe-area-inset-top)+0.75rem))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:gap-3 sm:px-6 sm:pt-3"
   >
-    <!-- Zone 1: Clickable Active Turn Player, Presence Dot, Turn, Match Time & Turn Countdown -->
+    <!-- Zone 1 (Left): Active Turn Player, Turn # (Only Here), Status / Turn Countdown. Click opens MatchOverview (with total match time). -->
     <button
       type="button"
-      class="pointer-events-auto flex h-10 sm:h-11 items-center gap-1.5 sm:gap-2 rounded-xl border border-border/90 bg-card/90 px-2.5 sm:px-3.5 text-xs text-muted-foreground shadow-lg backdrop-blur-md whitespace-nowrap shrink-0 transition-colors hover:border-primary/60 hover:bg-card cursor-pointer"
-      title="Партия, игроки и территории"
+      class="pointer-events-auto sm:justify-self-start flex h-10 sm:h-11 items-center gap-1.5 sm:gap-2 rounded-xl border border-border/80 bg-card/90 px-2.5 sm:px-3.5 text-xs text-muted-foreground shadow-sm backdrop-blur-md whitespace-nowrap shrink-0 transition-colors hover:border-primary/60 hover:bg-card cursor-pointer"
+      title="Партия, общее время, игроки и территории"
       @click="store.showMatchOverviewDialog = true"
     >
       <span
@@ -102,18 +112,15 @@ onBeforeUnmount(() => {
       >
         {{ activeTurnName }}
       </span>
-      <span class="hidden md:inline" aria-hidden="true">·</span>
-      <span class="hidden md:inline font-mono tabular-nums">
+      <span class="hidden sm:inline" aria-hidden="true">·</span>
+      <span class="font-mono font-semibold tabular-nums text-foreground/90">
         Ход {{ store.gameState.turn }}
       </span>
-      <span class="hidden lg:inline" aria-hidden="true">·</span>
-      <span
-        class="hidden lg:inline-flex items-center gap-1 font-mono text-xs tabular-nums text-foreground/80"
-      >
-        <Clock class="size-3.5 text-muted-foreground shrink-0" />
-        {{ matchTimeFormatted }}
-      </span>
-      <template v-if="store.isOnlineMode && store.isRoomPaused">
+      <template v-if="store.isReplayActive">
+        <span aria-hidden="true">·</span>
+        <span class="text-primary font-medium">Реплей</span>
+      </template>
+      <template v-else-if="store.isOnlineMode && store.isRoomPaused">
         <span aria-hidden="true">·</span>
         <span
           class="inline-flex items-center gap-1 font-medium text-amber-300"
@@ -159,65 +166,87 @@ onBeforeUnmount(() => {
       </template>
     </button>
 
-    <!-- Zone 2: Own Treasury & Net Income (Hidden When Viewer Has No Province / Eliminated) -->
+    <!-- Zone 2 (Center): Active Play = Only Own Stats; Finished / Spectator / Replay = Only Match Elapsed Time -->
     <div
-      v-if="store.selectedProvince"
-      class="pointer-events-auto flex h-10 sm:h-11 items-center gap-1 sm:gap-1.5 rounded-xl border border-border/90 bg-card/90 px-1.5 sm:px-2.5 shadow-lg backdrop-blur-md min-w-0"
+      class="pointer-events-auto sm:justify-self-center flex h-10 sm:h-11 items-center gap-0.5 sm:gap-1.5 rounded-xl border border-border/80 bg-card/90 px-1.5 sm:px-2.5 shadow-sm backdrop-blur-md min-w-0"
     >
-      <Tooltip side="bottom">
-        <template #trigger>
-          <button
-            type="button"
-            class="flex h-8 sm:h-9 items-center gap-1.5 rounded-lg px-2 sm:px-2.5 transition-colors hover:bg-accent cursor-pointer"
-            @click="store.showCountriesDialog = true"
-          >
-            <Coins class="size-4 text-primary shrink-0" />
-            <span
-              class="font-mono text-sm sm:text-[15px] font-bold tabular-nums text-foreground"
+      <template v-if="isActivePlay && store.selectedProvince">
+        <Tooltip side="bottom">
+          <template #trigger>
+            <button
+              type="button"
+              class="flex h-8 sm:h-9 items-center gap-1 sm:gap-1.5 rounded-lg px-1.5 sm:px-2.5 transition-colors hover:bg-accent cursor-pointer"
+              @click="store.showCountriesDialog = true"
             >
-              {{ store.selectedProvince.money }}
-            </span>
-          </button>
-        </template>
-        <span>Сводка по всем странам</span>
-      </Tooltip>
+              <Coins class="size-3.5 sm:size-4 text-primary shrink-0" />
+              <span
+                class="font-mono text-xs sm:text-[15px] font-bold tabular-nums text-foreground"
+              >
+                {{ store.selectedProvince.money }}
+              </span>
+            </button>
+          </template>
+          <span>Казна провинции и сводка по странам</span>
+        </Tooltip>
 
-      <Separator orientation="vertical" class="h-4" />
+        <Separator orientation="vertical" class="h-4" />
 
-      <Tooltip side="bottom">
-        <template #trigger>
-          <button
-            type="button"
-            class="flex h-8 sm:h-9 items-center gap-1.5 rounded-lg px-2 sm:px-2.5 transition-colors hover:bg-accent cursor-pointer"
-            @click="store.showIncomeDialog = true"
-          >
-            <TrendingUp
-              v-if="store.selectedProvince.netIncome >= 0"
-              class="size-4 text-emerald-400 shrink-0"
-            />
-            <TrendingDown
-              v-else
-              class="size-4 text-rose-400 shrink-0"
-            />
-            <span
-              class="font-mono text-sm sm:text-[15px] font-semibold tabular-nums"
-              :class="
-                store.selectedProvince.netIncome >= 0
-                  ? 'text-emerald-400'
-                  : 'text-rose-400'
-              "
+        <Tooltip side="bottom">
+          <template #trigger>
+            <button
+              type="button"
+              class="flex h-8 sm:h-9 items-center gap-1 sm:gap-1.5 rounded-lg px-1.5 sm:px-2.5 transition-colors hover:bg-accent cursor-pointer"
+              @click="store.showIncomeDialog = true"
             >
-              {{ provinceIncomeText }}
-            </span>
-          </button>
-        </template>
-        <span>Доходы и расходы провинции</span>
-      </Tooltip>
+              <TrendingUp
+                v-if="store.selectedProvince.netIncome >= 0"
+                class="size-3.5 sm:size-4 text-emerald-400 shrink-0"
+              />
+              <TrendingDown
+                v-else
+                class="size-3.5 sm:size-4 text-rose-400 shrink-0"
+              />
+              <span
+                class="font-mono text-xs sm:text-[15px] font-semibold tabular-nums"
+                :class="
+                  store.selectedProvince.netIncome >= 0
+                    ? 'text-emerald-400'
+                    : 'text-rose-400'
+                "
+              >
+                {{ provinceIncomeText }}
+              </span>
+            </button>
+          </template>
+          <span>Доходы и расходы провинции</span>
+        </Tooltip>
+      </template>
+
+      <template v-else>
+        <Tooltip side="bottom">
+          <template #trigger>
+            <button
+              type="button"
+              class="flex h-8 sm:h-9 items-center gap-1.5 rounded-lg px-2 sm:px-2.5 transition-colors hover:bg-accent cursor-pointer whitespace-nowrap"
+              aria-label="Время партии"
+              @click="store.showMatchOverviewDialog = true"
+            >
+              <Clock class="size-3.5 text-muted-foreground shrink-0" />
+              <span
+                class="font-mono text-xs sm:text-sm font-semibold tabular-nums text-foreground"
+              >
+                {{ matchTimeFormatted }}
+              </span>
+            </button>
+          </template>
+          <span>Длительность партии</span>
+        </Tooltip>
+      </template>
     </div>
 
-    <!-- Zone 3: Diplomacy, Notifications Bell, Chat (Online), Fullscreen (mobile), Pause Menu -->
+    <!-- Zone 3 (Right): Diplomacy, Notifications Bell, Chat (Online), Shortcuts, Fullscreen (mobile), Pause Menu -->
     <div
-      class="pointer-events-auto flex h-10 sm:h-11 items-center gap-0.5 sm:gap-1 rounded-xl border border-border/90 bg-card/90 px-1 sm:px-1.5 shadow-lg backdrop-blur-md shrink-0"
+      class="pointer-events-auto sm:justify-self-end flex h-10 sm:h-11 items-center gap-0.5 sm:gap-1 rounded-xl border border-border/90 bg-card/90 px-1 sm:px-1.5 shadow-lg backdrop-blur-md shrink-0"
     >
       <Button
         v-if="store.gameState.config.diplomacyEnabled"
@@ -283,13 +312,28 @@ onBeforeUnmount(() => {
         <span>Чат комнаты</span>
       </Tooltip>
 
+      <!-- Connected Gamepad Indicator / Controls Reference Trigger -->
+      <Tooltip v-if="isGamepadConnected" side="bottom">
+        <template #trigger>
+          <button
+            type="button"
+            class="inline-flex size-8 items-center justify-center rounded-md text-emerald-400 hover:bg-accent transition-colors cursor-pointer"
+            aria-label="Управление геймпадом"
+            @click="store.showShortcutsDialog = true"
+          >
+            <Gamepad2 class="size-4" />
+          </button>
+        </template>
+        <span>Геймпад: {{ activeGamepadName ?? 'подключён' }}</span>
+      </Tooltip>
+
       <!-- Desktop (lg+) Keyboard Shortcuts Trigger -->
       <Tooltip side="bottom">
         <template #trigger>
           <button
             type="button"
             class="hidden lg:inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground transition-colors cursor-pointer"
-            aria-label="Горячие клавиши"
+            aria-label="Управление и горячие клавиши"
             @click="store.showShortcutsDialog = true"
           >
             <Keyboard class="size-3.5 text-primary shrink-0" />
@@ -300,7 +344,7 @@ onBeforeUnmount(() => {
             </kbd>
           </button>
         </template>
-        <span>Горячие клавиши (Ctrl + /)</span>
+        <span>Управление и клавиши (Ctrl + /)</span>
       </Tooltip>
 
       <Button

@@ -11,16 +11,19 @@ withDefaults(
   defineProps<{
     side?: 'top' | 'bottom' | 'left' | 'right';
     sideOffset?: number;
+    disabled?: boolean;
   }>(),
   {
     side: 'top',
     sideOffset: 8,
+    disabled: false,
   },
 );
 </script>
 
 <template>
-  <TooltipProvider :delay-duration="180">
+  <slot v-if="disabled" name="trigger" />
+  <TooltipProvider v-else :delay-duration="180">
     <TooltipRoot data-slot="tooltip">
       <TooltipTrigger as-child>
         <slot name="trigger" />

@@ -86,3 +86,20 @@
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
+
+/* Crisp focus indicator across all buttons, inputs, tabs, and cards when using a Gamepad */
+html[data-gamepad-active='true'] :is(
+  button,
+  a,
+  input,
+  select,
+  textarea,
+  [role='button'],
+  [role='tab'],
+  [tabindex]
+):focus {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px color-mix(in oklch, var(--primary) 26%, transparent);
+}
+

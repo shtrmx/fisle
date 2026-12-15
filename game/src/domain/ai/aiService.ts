@@ -19,6 +19,7 @@ import {
   executeUnitMove,
   getActiveFaction,
   getHexKeysInRadius,
+  isSiegeDamageableCell,
 } from '@/domain/game/gameEngine';
 import {
   ENTITY_META,
@@ -202,13 +203,15 @@ function countAdjacentFriendlyFarms(
 }
 
 /**
- * Detects whether capturing an enemy hex is likely to split/cut their province
- * (e.g., two non-adjacent enemy neighbors around it, or touching their Town/Farms/Trading Posts).
+ * Detects whether capturing an enemy hex splits/cuts their province.
+ * On HARD difficulty, runs a fast BFS over the enemy province whenever a local pinch
+ * point is detected to compute the exact severed hexes, farms, trading posts, and units!
  */
 function computeProvinceSplitBonus(
   state: GameState,
   targetKey: HexKey,
   enemyFaction: FactionId,
+  difficulty: AiDifficulty = AiDifficulty.BALANCED,
 ): number {
   const neighbors = getNeighborKeys(targetKey);
   const enemyFlags: boolean[] = [];
@@ -240,7 +243,115 @@ function computeProvinceSplitBonus(
   if (touchesTown) bonus += 14;
   if (touchesTradingPost) bonus += 16;
   if (touchesFarm) bonus += 8;
+
+  // Master AI: exact articulation/cut BFS to hunt province-splitting bankruptcy traps!
+  if (difficulty === AiDifficulty.HARD && transitions >= 2) {
+    const targetCell = state.cells[targetKey];
+    const enemyProv = targetCell?.provinceId
+      ? state.provinces[targetCell.provinceId]
+      : null;
+    if (enemyProv && enemyProv.hexKeys.length >= 4) {
+      const provSet = new Set(enemyProv.hexKeys);
+      const startKey =
+        enemyProv.townKey !== targetKey && provSet.has(enemyProv.townKey)
+          ? enemyProv.townKey
+          : enemyProv.hexKeys.find((k) => k !== targetKey);
+      if (startKey) {
+        const visited = new Set<HexKey>([startKey]);
+        const q: HexKey[] = [startKey];
+        let head = 0;
+        while (head < q.length) {
+          const cur = q[head++];
+          for (const nk of getNeighborKeys(cur)) {
+            if (nk === targetKey || visited.has(nk) || !provSet.has(nk)) {
+              continue;
+            }
+            visited.add(nk);
+            q.push(nk);
+          }
+        }
+        const severedCount = enemyProv.hexKeys.length - 1 - visited.size;
+        if (severedCount > 0) {
+          let severedValue = Math.min(48, severedCount * 11);
+          for (const k of enemyProv.hexKeys) {
+            if (k === targetKey || visited.has(k)) continue;
+            const sc = state.cells[k];
+            if (!sc) continue;
+            if (sc.entity === EntityType.FARM) severedValue += 14;
+            else if (sc.entity === EntityType.TRADING_POST) severedValue += 20;
+            else if (isCatapult(sc.entity)) severedValue += 22;
+            else if (isInfantryUnit(sc.entity)) {
+              severedValue += 10 + getUnitStrength(sc.entity) * 4;
+            }
+          }
+          bonus += Math.min(90, severedValue);
+        }
+      }
+    }
+  }
+
   return bonus;
+}
+
+/**
+ * Computes the highest enemy infantry attack strength adjacent to `targetKey`
+ * (or within 2 hexes via enemy border threat) to help Master AI avoid feeding
+ * expensive Barons/Knights on low-value tiles without cover.
+ */
+function maxAdjacentEnemyUnitStrength(
+  state: GameState,
+  targetKey: HexKey,
+  faction: FactionId,
+): number {
+  let maxStr = 0;
+  for (const nk of getNeighborKeys(targetKey)) {
+    const n = state.cells[nk];
+    if (
+      !n ||
+      n.faction === faction ||
+      n.faction === FactionId.NEUTRAL ||
+      !canAttackFaction(state, faction, n.faction)
+    ) {
+      continue;
+    }
+    if (isInfantryUnit(n.entity)) {
+      const s = getEffectiveUnitStrength(state, n.faction, n.entity, nk);
+      if (s > maxStr) maxStr = s;
+    }
+  }
+  return maxStr;
+}
+
+/**
+ * Evaluates how much defensive shielding placing a unit of defense `unitDef`
+ * on `hexKey` adds to neighboring valuable friendly structures (Town, Farms,
+ * Trading Posts, Artillery) that face hostile borders.
+ */
+function scoreDefensiveAnchorBonus(
+  state: GameState,
+  hexKeyForPos: HexKey,
+  faction: FactionId,
+  unitDef: number,
+): number {
+  if (unitDef < 2) return 0;
+  let bonus = 0;
+  for (const nk of getNeighborKeys(hexKeyForPos)) {
+    const n = state.cells[nk];
+    if (!n || n.faction !== faction) continue;
+    const curProt = getHexProtection(state, nk);
+    if (curProt >= unitDef) continue;
+    const exposed = isHostileBorderHex(state, nk, faction);
+    if (!exposed && n.entity !== EntityType.TOWN && !isCatapult(n.entity)) {
+      continue;
+    }
+    const gain = unitDef - curProt;
+    if (n.entity === EntityType.TOWN) bonus += gain * 12;
+    else if (n.entity === EntityType.TRADING_POST) bonus += gain * 11;
+    else if (isCatapult(n.entity)) bonus += gain * 10;
+    else if (n.entity === EntityType.FARM) bonus += gain * 7;
+    else if (exposed) bonus += gain * 3;
+  }
+  return Math.min(28, bonus);
 }
 
 /**
@@ -362,8 +473,15 @@ function scoreTargetHex(
           const n = state.cells[nk];
           return n && n.faction === cell.faction;
         }).length;
-        score += enemyNeighbors * 3;
-        score += computeProvinceSplitBonus(state, targetKey, cell.faction);
+        score += enemyNeighbors * (difficulty === AiDifficulty.HARD ? 4 : 2);
+        if (difficulty === AiDifficulty.HARD) {
+          score += computeProvinceSplitBonus(
+            state,
+            targetKey,
+            cell.faction,
+            difficulty,
+          );
+        }
       }
     }
   } else {
@@ -386,12 +504,11 @@ function scoreTargetHex(
 function canSustainUpkeep(
   province: Province,
   additionalUpkeep: number,
-  difficulty: AiDifficulty,
+  _difficulty: AiDifficulty,
 ): boolean {
   const projectedNext = province.money + province.netIncome - additionalUpkeep;
   if (projectedNext < 0) return false;
-  const buffer = difficulty === AiDifficulty.HARD ? -1 : 0;
-  return province.netIncome - additionalUpkeep >= buffer;
+  return province.netIncome - additionalUpkeep >= 0;
 }
 
 function hasHighDefenseThreatNearProvince(
@@ -674,7 +791,7 @@ export function runSingleAiStep(
   // Pre-filter hostile cells once per step for O(1)-overhead artillery queries
   const hostileCells: HexCell[] = [];
   const hostileDestructibleCells: HexCell[] = [];
-  const readyCatapults: HexCell[] = [];
+  const ownedCatapults: HexCell[] = [];
   const readyUnitKeys: HexKey[] = [];
   let factionHasHeavyCatapult = false;
 
@@ -683,12 +800,11 @@ export function runSingleAiStep(
       if (cell.entity === EntityType.HEAVY_CATAPULT) {
         factionHasHeavyCatapult = true;
       }
-      if (!cell.unitMoved && cell.provinceId && isUnit(cell.entity)) {
-        if (isCatapult(cell.entity)) {
-          readyCatapults.push(cell);
-        } else {
-          readyUnitKeys.push(cell.key);
-        }
+      if (cell.provinceId && isCatapult(cell.entity)) {
+        // Paid shots have no per-turn limit: every owned catapult/trebuchet can fire while gold permits
+        ownedCatapults.push(cell);
+      } else if (!cell.unitMoved && cell.provinceId && isUnit(cell.entity)) {
+        readyUnitKeys.push(cell.key);
       }
     } else if (
       cell.faction !== FactionId.NEUTRAL &&
@@ -701,20 +817,99 @@ export function runSingleAiStep(
     }
   }
 
-  // ===== 1. Catapults & Trebuchets: Fire at high-value targets OR relocate toward optimal range / Regenerator =====
+  // BALANCED & HARD AI: if Fog of War hides targets from our artillery, launch a recon Flare BEFORE shooting!
+  if (
+    difficulty !== AiDifficulty.EASY &&
+    state.config.fogOfWar &&
+    visible &&
+    ownedCatapults.length > 0 &&
+    !state.flares.some((f) => f.faction === faction)
+  ) {
+    const anyVisibleTarget = ownedCatapults.some(
+      (c) =>
+        countCatapultTargetsFromHex(
+          c.key,
+          c.entity,
+          visible,
+          hostileDestructibleCells,
+        ) > 0,
+    );
+    if (!anyVisibleTarget) {
+      const artilleryProv = ownedCatapults
+        .map((c) => (c.provinceId ? state.provinces[c.provinceId] : null))
+        .find((p): p is Province => Boolean(p && p.money >= FLARE_COST + 6));
+      if (artilleryProv) {
+        const flareTarget = pickBestFlareTarget(
+          state,
+          faction,
+          visible,
+          difficulty,
+        );
+        if (flareTarget) {
+          const events = executeLaunchFlare(
+            state,
+            artilleryProv.id,
+            flareTarget,
+          );
+          if (events.length > 0) return {events, performed: true};
+        }
+      }
+    }
+  }
+
+  // Master AI: track enemy hexes near our ready infantry so artillery cracks blockers before infantry pushes!
+  const breachPriorityHexes = new Set<HexKey>();
+  if (
+    difficulty === AiDifficulty.HARD &&
+    readyUnitKeys.length > 0 &&
+    ownedCatapults.length > 0
+  ) {
+    for (const uKey of readyUnitKeys) {
+      for (const nk of getNeighborKeys(uKey)) {
+        const n = state.cells[nk];
+        if (
+          n &&
+          n.faction !== faction &&
+          n.faction !== FactionId.NEUTRAL &&
+          canAttackFaction(state, faction, n.faction)
+        ) {
+          breachPriorityHexes.add(nk);
+          for (const nk2 of getNeighborKeys(nk)) {
+            const n2 = state.cells[nk2];
+            if (n2 && n2.faction === n.faction) {
+              breachPriorityHexes.add(nk2);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Track hexes already burning from our active Fire zones so AI does not stack redundant Fire volleys
+  const activeOwnFireHexes = new Set<HexKey>();
+  if (state.fireZones && state.fireZones.length > 0) {
+    for (const zone of state.fireZones) {
+      if (zone.faction !== faction || zone.turnsRemaining <= 0) continue;
+      for (const bk of getHexKeysInRadius(state, zone.centerKey, zone.radius)) {
+        activeOwnFireHexes.add(bk);
+      }
+    }
+  }
+
+  // ===== 1. Catapults & Trebuchets: Multi-shot smart barrage (Stone/Arrows/Fire with friendly-fire awareness) OR relocate =====
   // Fire heavier/boosted artillery first so they crack citadels & knights cleanly
-  readyCatapults.sort(
+  ownedCatapults.sort(
     (a, b) =>
       getEffectiveCatapultDamage(state, faction, b.entity, b.key) -
       getEffectiveCatapultDamage(state, faction, a.entity, a.key),
   );
 
-  for (const cat of readyCatapults) {
+  for (const cat of ownedCatapults) {
     const prov = cat.provinceId ? state.provinces[cat.provinceId] : null;
     if (!prov) continue;
     const availableAmmo = getAvailableCatapultAmmo(cat.entity);
 
-    const scoreCellForAmmo = (
+    const scoreEnemyCellForAmmo = (
       k: HexKey,
       effDmg: number,
       ammo: CatapultAmmoType,
@@ -730,29 +925,86 @@ export function runSingleAiStep(
       }
       const e = cell.entity;
       if (e === EntityType.NONE || e === EntityType.GRAVE || isTree(e)) return 0;
-      if (ammo === CatapultAmmoType.ARROWS && e === EntityType.STRONG_TOWER) {
+      // Ground-truth check: Arrows only damage units (no buildings); Fire skips Towns/Trading Posts/Towers & protected buildings
+      if (!isSiegeDamageableCell(state, faction, cell, ammo)) {
         return 0;
       }
-      let s = 12;
-      if (e === EntityType.STRONG_TOWER) s = effDmg >= 2 ? 78 : 56;
-      else if (e === EntityType.HEAVY_CATAPULT) s = effDmg >= 2 ? 76 : 60;
-      else if (e === EntityType.TRADING_POST) s = 64;
+      let s = 14;
+      if (e === EntityType.STRONG_TOWER) s = effDmg >= 2 ? 86 : 60;
+      else if (e === EntityType.HEAVY_CATAPULT) s = effDmg >= 2 ? 82 : 64;
+      else if (e === EntityType.TOWN) {
+        const targetProv = cell.provinceId ? state.provinces[cell.provinceId] : null;
+        const drainBonus = targetProv && targetProv.money >= 12 ? 22 : 8;
+        s = 54 + drainBonus;
+      } else if (e === EntityType.TRADING_POST) s = 70;
       else if (e === EntityType.KNIGHT)
-        s = effDmg >= 3 ? 72 : effDmg >= 2 ? 60 : 48;
-      else if (e === EntityType.TOWER) s = 50;
+        s = effDmg >= 3 ? 76 : effDmg >= 2 ? 64 : 50;
+      else if (e === EntityType.TOWER) s = 56;
       else if (e === EntityType.BARON)
-        s = effDmg >= 3 ? 62 : effDmg >= 2 ? 52 : 44;
-      else if (e === EntityType.CATAPULT) s = 48;
-      else if (e === EntityType.TOWN) s = effDmg >= 2 ? 46 : 30;
-      else if (e === EntityType.FARM) s = 38;
-      else if (e === EntityType.SPEARMAN) s = 28;
-      else if (e === EntityType.BEACON) s = 24;
+        s = effDmg >= 3 ? 66 : effDmg >= 2 ? 56 : 44;
+      else if (e === EntityType.CATAPULT) s = 54;
+      else if (e === EntityType.FARM) s = 42;
+      else if (e === EntityType.SPEARMAN) s = 32;
+      else if (e === EntityType.BEACON) s = 26;
+      else if (e === EntityType.PEASANT) s = 16;
 
       const touchesUs = getNeighborKeys(k).some(
         (nk) => state.cells[nk]?.faction === faction,
       );
       if (touchesUs) s += 10;
+      // Master AI: big bonus for cracking defenses/units blocking our ready infantry assault!
+      if (
+        difficulty === AiDifficulty.HARD &&
+        breachPriorityHexes.has(k) &&
+        (e === EntityType.STRONG_TOWER ||
+          e === EntityType.TOWER ||
+          e === EntityType.KNIGHT ||
+          e === EntityType.BARON ||
+          e === EntityType.SPEARMAN)
+      ) {
+        s += 28;
+      }
       return s;
+    };
+
+    const scoreFriendlyFirePenalty = (
+      k: HexKey,
+      effDmg: number,
+      ammo: CatapultAmmoType,
+    ): {penalty: number; critical: boolean} => {
+      if (k === cat.key) return {penalty: 0, critical: false};
+      const cell = state.cells[k];
+      if (!cell || cell.faction !== faction || isTree(cell.entity)) {
+        return {penalty: 0, critical: false};
+      }
+      if (!isSiegeDamageableCell(state, faction, cell, ammo)) {
+        return {penalty: 0, critical: false};
+      }
+      const e = cell.entity;
+      let penalty = 26;
+      let critical = false;
+      if (e === EntityType.HEAVY_CATAPULT) {
+        penalty = 140;
+        critical = true;
+      } else if (e === EntityType.KNIGHT) {
+        penalty = effDmg >= 2 ? 120 : 95;
+        critical = true;
+      } else if (e === EntityType.BARON) {
+        penalty = effDmg >= 2 ? 96 : 74;
+        critical = true;
+      } else if (e === EntityType.CATAPULT) {
+        penalty = 85;
+        critical = true;
+      } else if (e === EntityType.SPEARMAN) {
+        penalty = 46;
+      } else if (e === EntityType.FARM) {
+        penalty = 52;
+      } else if (e === EntityType.BEACON) {
+        penalty = 34;
+      } else if (e === EntityType.PEASANT) {
+        penalty = 24;
+      }
+      return {penalty, critical};
     };
 
     let bestShot: {
@@ -764,7 +1016,7 @@ export function runSingleAiStep(
     for (const ammo of availableAmmo) {
       const cost = getCatapultAmmoCost(ammo);
       if (prov.money < cost) continue;
-      // Avoid bankrupting the province on an expensive Fire/Arrows shot
+      // Avoid bankrupting the province on paid volleys
       if (
         ammo === CatapultAmmoType.FIRE &&
         (prov.money + prov.netIncome - cost < 0 ||
@@ -775,6 +1027,12 @@ export function runSingleAiStep(
       if (
         ammo === CatapultAmmoType.ARROWS &&
         prov.money + prov.netIncome - cost < -2
+      ) {
+        continue;
+      }
+      if (
+        ammo === CatapultAmmoType.STONE &&
+        prov.money + prov.netIncome - cost < -4
       ) {
         continue;
       }
@@ -790,14 +1048,15 @@ export function runSingleAiStep(
         ammo,
       );
       const blastRadius = getCatapultAmmoBlastRadius(ammo);
-      const fireTickMultiplier = ammo === CatapultAmmoType.FIRE ? 2.0 : 1.0;
-      const costPenalty = cost * 1.45;
+      const fireTickMultiplier = ammo === CatapultAmmoType.FIRE ? 2.2 : 1.0;
+      // Calibrated for rebalanced unlimited-shot prices (STONE 12, ARROWS 24, FIRE 38)
+      const costPenalty = cost * 1.15;
 
-      // Only evaluate valid target centers that can actually hit >= 1 hostile unit/building
+      // Only evaluate valid target centers that can actually hit >= 1 damageable enemy unit/building
       const candidateCenters = new Set<HexKey>();
       for (const hCell of hostileCells) {
         if (visible !== null && !visible.has(hCell.key)) continue;
-        if (scoreCellForAmmo(hCell.key, effDmg, ammo) <= 0) continue;
+        if (scoreEnemyCellForAmmo(hCell.key, effDmg, ammo) <= 0) continue;
         if (blastRadius <= 0) {
           if (validTargetSet.has(hCell.key)) {
             candidateCenters.add(hCell.key);
@@ -813,23 +1072,56 @@ export function runSingleAiStep(
 
       for (const tKey of candidateCenters) {
         const blastHexes = getHexKeysInRadius(state, tKey, blastRadius);
-        let rawVal = 0;
+        let rawEnemyVal = 0;
         let hitTargets = 0;
+        let friendlyPenaltyTotal = 0;
+        let hasCriticalFriendlyHit = false;
+        let newlyBurnedTargets = 0;
+
         for (const bk of blastHexes) {
           if (visible !== null && !visible.has(bk)) continue;
-          const v = scoreCellForAmmo(bk, effDmg, ammo);
+          const cell = state.cells[bk];
+          if (!cell) continue;
+
+          if (cell.faction === faction) {
+            const ff = scoreFriendlyFirePenalty(bk, effDmg, ammo);
+            if (ff.penalty > 0) {
+              friendlyPenaltyTotal += ff.penalty;
+              if (ff.critical) hasCriticalFriendlyHit = true;
+            }
+            continue;
+          }
+
+          const v = scoreEnemyCellForAmmo(bk, effDmg, ammo);
           if (v > 0) {
-            rawVal += v;
+            // Discount targets already burning inside an active Fire zone
+            const fireOverlapScale =
+              ammo === CatapultAmmoType.FIRE && activeOwnFireHexes.has(bk)
+                ? 0.25
+                : 1.0;
+            rawEnemyVal += v * fireOverlapScale;
             hitTargets++;
+            if (ammo === CatapultAmmoType.FIRE && !activeOwnFireHexes.has(bk)) {
+              newlyBurnedTargets++;
+            }
           }
         }
         if (hitTargets === 0) continue;
+        // Never bomb our own elite units / siege engines on HARD/BALANCED
+        if (hasCriticalFriendlyHit && difficulty !== AiDifficulty.EASY) {
+          continue;
+        }
         // Require multi-target value for expensive AoE ammo
         if (ammo === CatapultAmmoType.ARROWS && hitTargets < 2) continue;
-        if (ammo === CatapultAmmoType.FIRE && hitTargets < 3) continue;
+        if (ammo === CatapultAmmoType.FIRE && newlyBurnedTargets < 2) continue;
 
-        const netScore = rawVal * fireTickMultiplier - costPenalty;
-        if (netScore > 14 && (!bestShot || netScore > bestShot.score)) {
+        const netScore =
+          (rawEnemyVal - friendlyPenaltyTotal * 1.25) * fireTickMultiplier -
+          costPenalty;
+        // Keep treasury reserve for lower-impact poke shots so AI still funds frontline & economy
+        const minThreshold =
+          prov.money < cost + 12 ? 24 : difficulty === AiDifficulty.HARD ? 16 : 18;
+        if (netScore > minThreshold && (!bestShot || netScore > bestShot.score)) {
           bestShot = {targetKey: tKey, ammo, score: netScore};
         }
       }
@@ -844,11 +1136,12 @@ export function runSingleAiStep(
       );
       if (events.length > 0) return {events, performed: true};
     } else if (
+      !cat.unitMoved &&
       difficulty !== AiDifficulty.EASY &&
       hostileCells.length > 0 &&
       getCatapultMoveSteps(cat.entity) > 0
     ) {
-      // Relocate an idle catapult/trebuchet toward safe rear firing range (or into a Regenerator aura!)
+      // Relocate an idle catapult toward safe rear firing range (or into a Regenerator aura!)
       const {min: catMin, max: catMax} = getCatapultRange(cat.entity);
       const currDist = minDistanceToHostile(cat.key, hostileCells);
       const inRegenNow = isHexInRegeneratorRadius(state, faction, cat.key);
@@ -949,8 +1242,16 @@ export function runSingleAiStep(
           )
         ) {
           const nearFrontBonus =
-            (frontDistMap?.get(targetKey) ?? 99) <= 1 ? 8 : 0;
-          const mergeScore = 18 + mergedStrength * 4 + nearFrontBonus;
+            (frontDistMap?.get(targetKey) ?? 99) <= 1 ? 5 : 0;
+          // Master AI: moderate bonus for creating a Tower/Citadel breaker on the front without outranking real captures!
+          const breakthroughBonus =
+            difficulty === AiDifficulty.HARD &&
+            mergedStrength >= 3 &&
+            isHostileBorderHex(state, targetKey, faction)
+              ? 6
+              : 0;
+          const mergeScore =
+            10 + mergedStrength * 3 + nearFrontBonus + breakthroughBonus;
           if (!bestMove || mergeScore > bestMove.score) {
             bestMove = {from: unitKey, to: targetKey, score: mergeScore};
           }
@@ -972,20 +1273,62 @@ export function runSingleAiStep(
         const prot = getHexProtection(state, targetKey);
         const overkill = Math.max(0, unitEffectiveStr - (prot + 1));
         score -= overkill * 4;
+
+        // Master AI: evaluate counter-attack risk & defensive anchoring without halting offensive tempo!
+        if (difficulty === AiDifficulty.HARD) {
+          const unitDef = ENTITY_META[unitCell.entity].defense;
+          const enemyThreat = maxAdjacentEnemyUnitStrength(
+            state,
+            targetKey,
+            faction,
+          );
+          const highValueStrike =
+            targetCell.entity === EntityType.TOWN ||
+            targetCell.entity === EntityType.TRADING_POST ||
+            targetCell.entity === EntityType.FARM ||
+            targetCell.entity === EntityType.STRONG_TOWER ||
+            isCatapult(targetCell.entity) ||
+            isInfantryUnit(targetCell.entity);
+          if (
+            unitEffectiveStr >= 3 &&
+            enemyThreat > unitDef &&
+            !highValueStrike &&
+            score < 50
+          ) {
+            score -= 8;
+          }
+          score += Math.min(
+            12,
+            Math.round(
+              scoreDefensiveAnchorBonus(state, targetKey, faction, unitDef) * 0.45,
+            ),
+          );
+        }
       } else if (
         targetCell.entity === EntityType.NONE &&
         frontDistMap
       ) {
-        // March stranded interior units toward the frontline without pointless shuffling!
+        // March stranded interior units toward the frontline without outranking captures!
         const toFrontDist = frontDistMap.get(targetKey) ?? 99;
         if (fromFrontDist > 0 && toFrontDist < fromFrontDist) {
-          score = 8 + (fromFrontDist - toFrontDist) * 5;
-          // Prefer moving onto a hex that also protects our Town or Farms
-          if (
+          score = 6 + (fromFrontDist - toFrontDist) * 4;
+          if (difficulty === AiDifficulty.HARD) {
+            score += Math.min(
+              6,
+              Math.round(
+                scoreDefensiveAnchorBonus(
+                  state,
+                  targetKey,
+                  faction,
+                  ENTITY_META[unitCell.entity].defense,
+                ) * 0.25,
+              ),
+            );
+          } else if (
             hexDistance(parseHexKey(targetKey), parseHexKey(prov.townKey)) <= 1 &&
             isTownThreatened(state, prov, faction)
           ) {
-            score += 12;
+            score += 6;
           }
         } else {
           // Do not shuffle between two already-frontline empty hexes
@@ -994,7 +1337,7 @@ export function runSingleAiStep(
       }
 
       if (guardingEndangeredTown && targetCell.faction === faction && !isTree(targetCell.entity)) {
-        score -= 12;
+        score -= 14;
       }
 
       if (score > 0 && (!bestMove || score > bestMove.score)) {
@@ -1218,12 +1561,25 @@ export function runSingleAiStep(
         r.faction === faction &&
         state.cells[r.centerKey]?.provinceId === province.id,
     ).length;
+    const provinceInfantryCount = province.hexKeys.filter((k) =>
+      isInfantryUnit(state.cells[k].entity),
+    ).length;
+    const minFrontlineInfantry = Math.max(
+      2,
+      Math.floor(province.hexKeys.length / 5),
+    );
+    const economyAlreadyStrong =
+      hasHostileFront &&
+      province.netIncome >= (difficulty === AiDifficulty.HARD ? 48 : 42);
     const maxRegenerators =
-      difficulty === AiDifficulty.HARD
-        ? Math.max(1, Math.min(3, Math.floor(province.hexKeys.length / 10)))
+      difficulty === AiDifficulty.HARD &&
+      province.hexKeys.length >= 26 &&
+      !economyAlreadyStrong
+        ? 2
         : 1;
     if (
       !isBankruptRisk &&
+      !economyAlreadyStrong &&
       activeProvRegenerators < maxRegenerators &&
       province.money >= REGENERATOR_COST
     ) {
@@ -1239,7 +1595,7 @@ export function runSingleAiStep(
               (difficulty !== AiDifficulty.EASY &&
                 hostileDestructibleCells.length >= 2))) ||
           (candidate.farmCount >= 1 && candidate.unitCount >= 1) ||
-          (difficulty !== AiDifficulty.EASY &&
+          (difficulty === AiDifficulty.HARD &&
             candidate.unitCount >= 2 &&
             hasHostileFront);
         if (
@@ -1256,14 +1612,208 @@ export function runSingleAiStep(
       }
     }
 
+    // Master AI: when our capital is directly threatened, skip greedy economy investments and defend first!
+    const capitalUnderAttack =
+      difficulty === AiDifficulty.HARD &&
+      isTownThreatened(state, province, faction);
+
+    const frontNeedsArmyFirst =
+      hasHostileFront &&
+      province.netIncome >= 8 &&
+      provinceInfantryCount < minFrontlineInfantry;
+
+    // 3c-1. Proactive Siege Procurement & Trebuchet Upgrades (BEFORE infantry/farm spending drains treasury!)
+    // With low upkeep (Catapult 3, Trebuchet 8) and unlimited paid shots, artillery is a primary win condition.
+    if (
+      !isBankruptRisk &&
+      !capitalUnderAttack &&
+      hostileDestructibleCells.length >= 1 &&
+      province.hexKeys.length >= 6
+    ) {
+      const existingCats = province.hexKeys.filter(
+        (k) => state.cells[k].entity === EntityType.CATAPULT,
+      ).length;
+      const existingHeavy = province.hexKeys.filter(
+        (k) => state.cells[k].entity === EntityType.HEAVY_CATAPULT,
+      ).length;
+      const existingSiege = existingCats + existingHeavy;
+
+      const maxHeavyEarly =
+        difficulty === AiDifficulty.HARD && province.hexKeys.length >= 16
+          ? 2
+          : 1;
+      const heavyCost = getProvincePurchaseCost(
+        state,
+        province.id,
+        EntityType.HEAVY_CATAPULT,
+      );
+      const heavyUpkeepDelta =
+        getEntityUpkeep(EntityType.HEAVY_CATAPULT) -
+        getEntityUpkeep(EntityType.CATAPULT);
+
+      // Priority A: Upgrade an existing rear Catapult into an Assault Trebuchet (range 4..16, dmg 2, Fire ammo)
+      const stoneShotCost = getCatapultAmmoCost(CatapultAmmoType.STONE);
+      if (
+        existingCats > 0 &&
+        existingHeavy < maxHeavyEarly &&
+        province.hexKeys.length >= 7 &&
+        province.money >=
+          heavyCost + (difficulty === AiDifficulty.EASY ? stoneShotCost + 6 : stoneShotCost) &&
+        canSustainUpkeep(province, heavyUpkeepDelta, difficulty)
+      ) {
+        const upgradeableCats = [
+          ...computeBuildableHexes(
+            state,
+            province.id,
+            EntityType.HEAVY_CATAPULT,
+          ),
+        ];
+        let bestEarlyUpgrade: {key: HexKey; score: number} | null = null;
+        for (const catKey of upgradeableCats) {
+          if (
+            isHostileBorderHex(state, catKey, faction) &&
+            getHexProtection(state, catKey) < 2
+          ) {
+            continue;
+          }
+          const targetEval = scoreHeavyUpgradeTargetsFromHex(
+            catKey,
+            visible,
+            hostileDestructibleCells,
+          );
+          if (targetEval.count === 0) continue;
+          const regenBonus = isHexInRegeneratorRadius(state, faction, catKey)
+            ? 24
+            : 0;
+          const protBonus = getHexProtection(state, catKey) * 5;
+          const safeRearBonus = isHostileBorderHex(state, catKey, faction)
+            ? -14
+            : 14;
+          const s = targetEval.value + regenBonus + protBonus + safeRearBonus;
+          if (s >= 16 && (!bestEarlyUpgrade || s > bestEarlyUpgrade.score)) {
+            bestEarlyUpgrade = {key: catKey, score: s};
+          }
+        }
+        if (bestEarlyUpgrade) {
+          const events = executeBuyAndPlace(
+            state,
+            province.id,
+            EntityType.HEAVY_CATAPULT,
+            bestEarlyUpgrade.key,
+          );
+          if (events.length > 0) return {events, performed: true};
+        }
+      }
+
+      // Priority B: Deploy a Catapult onto a safe rear hex (ready to bombard OR upgrade to Trebuchet!)
+      const maxSiegeEarly =
+        difficulty === AiDifficulty.HARD && province.hexKeys.length >= 13
+          ? 2
+          : 1;
+      const catCost = getProvincePurchaseCost(
+        state,
+        province.id,
+        EntityType.CATAPULT,
+      );
+      const hasBasicFrontScreen =
+        !frontNeedsArmyFirst ||
+        provinceInfantryCount >= Math.max(1, minFrontlineInfantry - 1);
+      const minIncomeForEarlyCat =
+        difficulty === AiDifficulty.HARD
+          ? 8
+          : difficulty === AiDifficulty.BALANCED
+            ? 10
+            : 14;
+      const needsSiegeUrgently = hasHighDefenseThreatNearProvince(
+        state,
+        province,
+        faction,
+        2,
+      );
+
+      if (
+        hasBasicFrontScreen &&
+        existingSiege < maxSiegeEarly &&
+        (province.netIncome >= minIncomeForEarlyCat || needsSiegeUrgently) &&
+        province.money >=
+          catCost + (difficulty === AiDifficulty.EASY ? stoneShotCost + 6 : stoneShotCost) &&
+        canSustainUpkeep(
+          province,
+          getEntityUpkeep(EntityType.CATAPULT),
+          difficulty,
+        )
+      ) {
+        const spots = [
+          ...computeBuildableHexes(state, province.id, EntityType.CATAPULT),
+        ];
+        let bestEarlyCat: {key: HexKey; score: number} | null = null;
+        for (const k of spots) {
+          if (isHostileBorderHex(state, k, faction)) continue;
+          const tCount = countCatapultTargetsFromHex(
+            k,
+            EntityType.CATAPULT,
+            visible,
+            hostileDestructibleCells,
+          );
+          // Also allow safe rear battery positions destined for Trebuchet upgrade (range 4..16)
+          const heavyFutureTargets =
+            difficulty !== AiDifficulty.EASY
+              ? countCatapultTargetsFromHex(
+                  k,
+                  EntityType.HEAVY_CATAPULT,
+                  visible,
+                  hostileDestructibleCells,
+                )
+              : 0;
+          if (tCount <= 0 && heavyFutureTargets < 2) continue;
+          const regenBonus = isHexInRegeneratorRadius(state, faction, k)
+            ? 18
+            : 0;
+          const s =
+            tCount * 15 +
+            heavyFutureTargets * 5 +
+            getHexProtection(state, k) * 4 +
+            regenBonus;
+          if (!bestEarlyCat || s > bestEarlyCat.score) {
+            bestEarlyCat = {key: k, score: s};
+          }
+        }
+        if (bestEarlyCat) {
+          const events = executeBuyAndPlace(
+            state,
+            province.id,
+            EntityType.CATAPULT,
+            bestEarlyCat.key,
+          );
+          if (events.length > 0) return {events, performed: true};
+        }
+      }
+    }
+
     // 3c-2. Build Trading Post (3-hex farm agglomeration hub: +10 base + 2 per adjacent farm)
     const tradingPostCost = getProvincePurchaseCost(
       state,
       province.id,
       EntityType.TRADING_POST,
     );
+    const existingTradingPosts = new Set<number>();
+    for (const k of province.hexKeys) {
+      if (state.cells[k]?.entity !== EntityType.TRADING_POST) continue;
+      const cluster = getTradingPostClusterAt(state, k);
+      if (cluster) existingTradingPosts.add(cluster.id);
+    }
+    const maxTradingPostsForProv =
+      difficulty === AiDifficulty.HARD &&
+      !hasHostileFront &&
+      province.hexKeys.length >= 26
+        ? 2
+        : 1;
     if (
       !isBankruptRisk &&
+      !capitalUnderAttack &&
+      !frontNeedsArmyFirst &&
+      !economyAlreadyStrong &&
+      existingTradingPosts.size < maxTradingPostsForProv &&
       province.farmCount >= 1 &&
       province.hexKeys.length >= 6 &&
       province.money >= tradingPostCost
@@ -1346,10 +1896,10 @@ export function runSingleAiStep(
 
         const maxTpPayback =
           difficulty === AiDifficulty.HARD
-            ? 5.2
+            ? 3.6
             : difficulty === AiDifficulty.BALANCED
-              ? 4.4
-              : 3.6;
+              ? 3.4
+              : 2.8;
         if (bestTp && bestTp.payback <= maxTpPayback) {
           const events = executeBuyAndPlace(
             state,
@@ -1363,24 +1913,33 @@ export function runSingleAiStep(
     }
 
     // 3d. ROI-Driven Farm Building (prefers safe rear agglomerations & Trading Post synergy!)
+    const farmWarReserve =
+      hasHostileFront && provinceInfantryCount < minFrontlineInfantry + 1
+        ? 10
+        : 0;
     const farmHexes =
-      province.money >= farmCost
+      !capitalUnderAttack &&
+      !frontNeedsArmyFirst &&
+      !economyAlreadyStrong &&
+      province.money >= farmCost + farmWarReserve
         ? [...computeBuildableHexes(state, province.id, EntityType.FARM)]
         : [];
     const earlyLandGrabPriority =
-      state.turn <= 2 && hasNeutralAdj && province.money < farmCost + 10;
+      state.turn <= 2 &&
+      hasNeutralAdj &&
+      province.money < farmCost + ENTITY_META[EntityType.PEASANT].cost;
     const maxFarmCostForRoi =
       difficulty === AiDifficulty.HARD
-        ? 36
+        ? 20
         : difficulty === AiDifficulty.BALANCED
-          ? 28
-          : 22;
+          ? 18
+          : 16;
 
     if (
       farmHexes.length > 0 &&
       !earlyLandGrabPriority &&
       farmCost <= maxFarmCostForRoi &&
-      province.farmCount < Math.max(2, Math.floor(province.hexKeys.length * 0.55))
+      province.farmCount < Math.max(2, Math.floor(province.hexKeys.length * 0.4))
     ) {
       farmHexes.sort((a, b) => {
         const scoreFarm = (k: HexKey) =>
@@ -1403,8 +1962,8 @@ export function runSingleAiStep(
       const paybackTurns = farmCost / effectiveFarmIncome;
       const shouldBuildFarm =
         (safeSpot || !hasHostileFront) &&
-        (paybackTurns <= (difficulty === AiDifficulty.HARD ? 7.5 : 6.0) ||
-          province.netIncome < 4);
+        (paybackTurns <= (difficulty === AiDifficulty.HARD ? 4.8 : 4.4) ||
+          province.netIncome < 6);
 
       if (shouldBuildFarm) {
         const events = executeBuyAndPlace(
@@ -1417,25 +1976,96 @@ export function runSingleAiStep(
       }
     }
 
+    // 3d-2. Master AI: emergency capital defense Tower ONLY when the Town itself is directly exposed!
+    if (
+      capitalUnderAttack &&
+      !isBankruptRisk &&
+      getHexProtection(state, province.townKey) < 2
+    ) {
+      const emergencyTowerCost = getProvincePurchaseCost(
+        state,
+        province.id,
+        EntityType.TOWER,
+      );
+      if (
+        province.money >= emergencyTowerCost &&
+        canSustainUpkeep(
+          province,
+          getEntityUpkeep(EntityType.TOWER),
+          difficulty,
+        )
+      ) {
+        const towerHexes = computeBuildableHexes(
+          state,
+          province.id,
+          EntityType.TOWER,
+        );
+        const townAdjTower = getNeighborKeys(province.townKey).find((nk) =>
+          towerHexes.has(nk),
+        );
+        if (townAdjTower) {
+          const events = executeBuyAndPlace(
+            state,
+            province.id,
+            EntityType.TOWER,
+            townAdjTower,
+          );
+          if (events.length > 0) return {events, performed: true};
+        }
+      }
+    }
+
     // 3e. Buy Infantry (or Merge-on-Buy Upgrade!) onto highest-value border target, tree, or grave
+    // On EASY difficulty, keep a gentle army pacing cap so beginners are not overwhelmed by zerg swarms.
+    const easyArmySoftCap =
+      difficulty === AiDifficulty.EASY &&
+      provinceInfantryCount >= Math.max(3, Math.floor(province.hexKeys.length / 4)) &&
+      province.money < 36;
+
     let bestPurchase: {
       entity: PurchasableEntity;
       targetKey: HexKey;
       score: number;
     } | null = null;
 
+    const richEconomyFactor =
+      difficulty === AiDifficulty.HARD
+        ? province.netIncome >= 45
+          ? 0.14
+          : province.netIncome >= 24
+            ? 0.34
+            : province.netIncome >= 12
+              ? 0.6
+              : 0.9
+        : difficulty === AiDifficulty.BALANCED
+          ? province.netIncome >= 55
+            ? 0.42
+            : province.netIncome >= 30
+              ? 0.68
+              : 1.0
+          : 1.0;
+
     for (const unitType of BUYABLE_INFANTRY) {
+      if (easyArmySoftCap) break;
       const cost = getProvincePurchaseCost(state, province.id, unitType);
       const upkeep = getEntityUpkeep(unitType);
-      if (province.money < cost) continue;
+      const reserve =
+        difficulty === AiDifficulty.EASY && provinceInfantryCount >= 2
+          ? 6
+          : difficulty === AiDifficulty.BALANCED &&
+              provinceInfantryCount >= Math.max(4, Math.floor(province.hexKeys.length / 4)) &&
+              province.money < 28
+            ? 4
+            : 0;
+      if (province.money < cost + reserve) continue;
 
       const buildable = computeBuildableHexes(state, province.id, unitType);
       for (const targetKey of buildable) {
         const target = state.cells[targetKey];
 
-        // Merge-on-buy upgrade: buying a Peasant (10g) onto an existing friendly unit!
+        // Merge-on-buy upgrade: buying a Peasant onto an existing friendly unit!
         if (target.faction === faction && isInfantryUnit(target.entity)) {
-          if (difficulty === AiDifficulty.EASY) continue;
+          if (difficulty !== AiDifficulty.HARD) continue;
           const merged = getMergedUnitType(unitType, target.entity);
           if (!merged) continue;
           const upkeepDelta = getEntityUpkeep(merged) - getEntityUpkeep(target.entity);
@@ -1444,9 +2074,9 @@ export function runSingleAiStep(
           if (!hasHighDefenseThreatNearProvince(state, province, faction, curStr)) {
             continue;
           }
-          const nearFront = isHostileBorderHex(state, targetKey, faction) ? 10 : 0;
+          const nearFront = isHostileBorderHex(state, targetKey, faction) ? 6 : 0;
           const mergeBuyScore =
-            20 + getUnitStrength(merged) * 4 + nearFront - cost * 0.35;
+            10 + getUnitStrength(merged) * 2 + nearFront - cost * 0.2 * richEconomyFactor;
           if (!bestPurchase || mergeBuyScore > bestPurchase.score) {
             bestPurchase = {entity: unitType, targetKey, score: mergeBuyScore};
           }
@@ -1481,8 +2111,9 @@ export function runSingleAiStep(
           unitType,
           targetKey,
         );
-        const wastePenalty = Math.max(0, strength - (prot + 1)) * 16;
-        const efficiencyPenalty = cost * 0.32 + upkeep * 0.85;
+        const wastePenalty = Math.max(0, strength - (prot + 1)) * 14;
+        const efficiencyPenalty =
+          (cost * 0.26 + upkeep * 0.62) * richEconomyFactor;
         const rawScore = scoreTargetHex(
           state,
           faction,
@@ -1491,7 +2122,39 @@ export function runSingleAiStep(
           world,
           isBankruptRisk,
         );
-        const score = rawScore - wastePenalty - efficiencyPenalty;
+        let score = rawScore - wastePenalty - efficiencyPenalty;
+
+        // Master AI: defensive anchor tie-breaker + avoid needlessly feeding expensive recruits when tight
+        if (difficulty === AiDifficulty.HARD && target.faction !== faction) {
+          const unitDef = ENTITY_META[unitType].defense;
+          score += Math.min(
+            12,
+            Math.round(
+              scoreDefensiveAnchorBonus(state, targetKey, faction, unitDef) * 0.45,
+            ),
+          );
+          const enemyThreat = maxAdjacentEnemyUnitStrength(
+            state,
+            targetKey,
+            faction,
+          );
+          const highValueStrike =
+            target.entity === EntityType.TOWN ||
+            target.entity === EntityType.TRADING_POST ||
+            target.entity === EntityType.FARM ||
+            target.entity === EntityType.STRONG_TOWER ||
+            isCatapult(target.entity) ||
+            isInfantryUnit(target.entity);
+          if (
+            strength >= 3 &&
+            enemyThreat > unitDef &&
+            !highValueStrike &&
+            province.money < 65 &&
+            rawScore < 50
+          ) {
+            score -= 6;
+          }
+        }
 
         if (score > 4 && (!bestPurchase || score > bestPurchase.score)) {
           bestPurchase = {entity: unitType, targetKey, score};

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {computed} from 'vue';
 import {
+  AlertTriangle,
   CircleDot,
   Clock,
   Coins,
@@ -113,6 +114,7 @@ const pendingShot = computed(() => {
     cost: getCatapultAmmoCost(pending.ammoType),
     blastRadius: getCatapultAmmoBlastRadius(pending.ammoType),
     hitCount: store.pendingCatapultHitCount,
+    friendlyHitCount: store.pendingCatapultFriendlyHitCount,
   };
 });
 </script>
@@ -166,6 +168,14 @@ const pendingShot = computed(() => {
               }}
             </span>
             <span
+              v-if="pendingShot.friendlyHitCount > 0"
+              class="inline-flex items-center gap-1 font-semibold text-amber-300"
+              title="Огонь по своим! В зоне поражения находятся ваши силы"
+            >
+              <AlertTriangle class="size-3.5 shrink-0 text-amber-400" />
+              Свои: {{ pendingShot.friendlyHitCount }}
+            </span>
+            <span
               v-if="pendingShot.blastRadius > 0"
               class="inline-flex items-center gap-1 text-amber-300"
               title="Радиус поражения"
@@ -212,7 +222,7 @@ const pendingShot = computed(() => {
         </span>
         <span class="hidden sm:inline" aria-hidden="true">·</span>
         <span class="hidden sm:inline truncate">
-          Выберите снаряд и укажите цель на карте
+          Без лимита выстрелов · выберите снаряд и цель
         </span>
         <span
           v-if="siegeContext.inRegenerator"
@@ -249,13 +259,13 @@ const pendingShot = computed(() => {
         tabindex="0"
         :aria-label="opt.label"
         :aria-pressed="opt.active"
-        class="group relative flex flex-col justify-between sm:flex-row sm:items-center gap-1 sm:gap-2.5 rounded-xl border px-1.5 py-1.5 sm:px-2.5 sm:py-2 transition-all duration-150 cursor-pointer select-none min-w-0 active:scale-[0.98]"
+        class="group relative flex flex-col justify-between sm:flex-row sm:items-center gap-1 sm:gap-2.5 rounded-xl border px-1.5 py-1.5 sm:px-2.5 sm:py-2 transition-colors duration-150 cursor-pointer select-none min-w-0 active:scale-[0.98]"
         :class="
           opt.active
-            ? 'border-primary bg-gradient-to-b from-primary/20 via-primary/10 to-background/85 ring-1 ring-primary/65 shadow-[0_0_14px_rgba(234,179,8,0.18)]'
+            ? 'border-primary bg-primary/15 ring-1 ring-primary/60 shadow-sm'
             : opt.affordable
-              ? 'border-border/75 bg-gradient-to-b from-secondary/60 to-background/85 ring-1 ring-inset ring-white/[0.05] hover:border-border hover:from-secondary/80'
-              : 'border-border/45 bg-secondary/20 opacity-55 hover:opacity-80'
+              ? 'border-border/75 bg-secondary/50 hover:border-border hover:bg-secondary/75'
+              : 'border-border/45 bg-muted/30 opacity-55 hover:opacity-80'
         "
         @click="store.selectCatapultAmmo(opt.type)"
         @keydown.enter.prevent="store.selectCatapultAmmo(opt.type)"

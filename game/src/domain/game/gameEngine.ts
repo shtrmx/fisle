@@ -6,6 +6,7 @@ import {
 } from '@/domain/hex/hexCoordinates';
 import {
   canAttackFaction,
+  CAPITAL_REBUILD_COST,
   CATAPULT_AMMO_META,
   computeVisibleHexes,
   countEntityTypeInProvince,
@@ -21,7 +22,6 @@ import {
   getCatapultAmmoCost,
   getCatapultAmmoRange,
   getCatapultMoveSteps,
-  getCatapultTownGoldLoss,
   getDemolishRefund,
   getEffectiveCatapultAmmoDamage,
   getEffectiveUnitStrength,
@@ -189,6 +189,7 @@ function dismantleTradingPostCluster(
 export function reconcileProvinces(
   state: GameState,
   initialMoneyOverride?: number,
+  avoidTownKeys?: ReadonlySet<HexKey>,
 ): void {
   if (!state.regenerators) {
     state.regenerators = [];
@@ -320,19 +321,45 @@ export function reconcileProvinces(
         state.cells[townKeys[i]].entity = EntityType.NONE;
       }
     } else {
-      const emptyHex = comp.keys.find(
+      const preferredPool = avoidTownKeys
+        ? comp.keys.filter((k) => !avoidTownKeys.has(k))
+        : comp.keys;
+      const pool = preferredPool.length > 0 ? preferredPool : comp.keys;
+      const isSafeInterior = (k: HexKey): boolean =>
+        !getNeighborKeys(k).some((nk) => {
+          const n = state.cells[nk];
+          return (
+            n &&
+            n.faction !== comp.faction &&
+            n.faction !== FactionId.NEUTRAL &&
+            !state.factions[n.faction]?.isEliminated
+          );
+        });
+      const safeEmptyHex = pool.find(
+        (k) => state.cells[k].entity === EntityType.NONE && isSafeInterior(k),
+      );
+      const emptyHex = pool.find(
         (k) => state.cells[k].entity === EntityType.NONE,
       );
-      const nonCriticalHex = comp.keys.find(
+      const safeNonCriticalHex = pool.find(
+        (k) =>
+          !isUnit(state.cells[k].entity) &&
+          state.cells[k].entity !== EntityType.TRADING_POST &&
+          isSafeInterior(k),
+      );
+      const nonCriticalHex = pool.find(
         (k) =>
           !isUnit(state.cells[k].entity) &&
           state.cells[k].entity !== EntityType.TRADING_POST,
       );
-      const nonUnitHex = comp.keys.find(
-        (k) => !isUnit(state.cells[k].entity),
-      );
+      const nonUnitHex = pool.find((k) => !isUnit(state.cells[k].entity));
       primaryTownKey =
-        emptyHex ?? nonCriticalHex ?? nonUnitHex ?? comp.keys[0];
+        safeEmptyHex ??
+        emptyHex ??
+        safeNonCriticalHex ??
+        nonCriticalHex ??
+        nonUnitHex ??
+        pool[0];
       state.cells[primaryTownKey].entity = EntityType.TOWN;
       state.cells[primaryTownKey].unitMoved = false;
     }
@@ -546,8 +573,13 @@ export function getHexKeysInRadius(
  * Returns true if a siege projectile or fire zone owned by `attackerFaction`
  * can deal damage or clear trees on `cell`.
  * - Friendly and diplomatic-neutral countries are strictly protected (no damage, no tree clearing).
- * - Own structures and units are strictly immune (only own trees may be cleared).
  * - Unclaimed wild tiles and eliminated lands only allow clearing trees.
+ * - STONE: single-target precision; never damages own units/buildings; damages all enemy units and buildings.
+ * - ARROWS: damages ALL units (infantry + catapults/trebuchets), INCLUDING own units (friendly fire!),
+ *   and clears trees; does NOT damage any buildings.
+ * - FIRE: damages ALL units (infantry + catapults/trebuchets), INCLUDING own units (friendly fire!),
+ *   clears trees, and damages unprotected non-defensive buildings (FARM, BEACON with hex protection === 0).
+ *   Never touches TOWN, TRADING_POST, TOWER, STRONG_TOWER, or any building under hex protection (> 0).
  */
 export function isSiegeDamageableCell(
   state: GameState,
@@ -559,11 +591,6 @@ export function isSiegeDamageableCell(
     return false;
   }
 
-  // Own territory: never damage own buildings or units; only clear trees
-  if (cell.faction === attackerFaction) {
-    return isTree(cell.entity);
-  }
-
   // Unclaimed wild tiles or eliminated countries: only clear trees
   if (
     cell.faction === FactionId.NEUTRAL ||
@@ -572,17 +599,45 @@ export function isSiegeDamageableCell(
     return isTree(cell.entity);
   }
 
-  // Living enemy country at WAR
   if (cell.entity === EntityType.NONE || cell.entity === EntityType.GRAVE) {
     return false;
   }
-  if (
-    ammoType === CatapultAmmoType.ARROWS &&
-    cell.entity === EntityType.STRONG_TOWER
-  ) {
-    return false;
+
+  if (isTree(cell.entity)) {
+    return true;
   }
-  return true;
+
+  if (ammoType === CatapultAmmoType.STONE) {
+    // Precision Stone never damages own units or buildings
+    return cell.faction !== attackerFaction;
+  }
+
+  if (ammoType === CatapultAmmoType.ARROWS) {
+    // Arrows hit ALL units (infantry + siege engines), including friendly fire, but NEVER buildings
+    return isUnit(cell.entity);
+  }
+
+  // CatapultAmmoType.FIRE:
+  // Hits all units (including friendly fire & catapults/trebuchets)
+  if (isUnit(cell.entity)) {
+    return true;
+  }
+
+  // Fire spares defensive structures (Town, Tower, Strong Tower), Trading Posts,
+  // and any building currently covered by hex protection (> 0).
+  if (isBuilding(cell.entity)) {
+    if (
+      cell.entity === EntityType.TOWN ||
+      cell.entity === EntityType.TRADING_POST ||
+      cell.entity === EntityType.TOWER ||
+      cell.entity === EntityType.STRONG_TOWER
+    ) {
+      return false;
+    }
+    return getHexProtection(state, cell.key) === 0;
+  }
+
+  return false;
 }
 
 export function computeCatapultTargets(
@@ -592,12 +647,7 @@ export function computeCatapultTargets(
 ): Set<HexKey> {
   const targets = new Set<HexKey>();
   const origin = state.cells[fromKey];
-  if (
-    !origin ||
-    !isCatapult(origin.entity) ||
-    origin.unitMoved ||
-    !origin.provinceId
-  ) {
+  if (!origin || !isCatapult(origin.entity) || !origin.provinceId) {
     return targets;
   }
   if (!isAmmoAllowedForEntity(origin.entity, ammoType)) {
@@ -729,22 +779,18 @@ function applySiegeDamageToCell(
       const targetProv = target.provinceId
         ? state.provinces[target.provinceId]
         : null;
+      // Destroy the capital structure; reconcileProvinces will build a new capital
+      // on another hex of the province and transfer the remaining treasury there.
+      target.entity = EntityType.NONE;
       if (targetProv) {
-        const loss = Math.min(
-          targetProv.money,
-          getCatapultTownGoldLoss(
-            state,
-            attackerFaction,
-            firingEntity,
-            fromKey ?? target.key,
-            ammoType,
-          ),
-        );
-        targetProv.money -= loss;
+        const rebuildCost = Math.min(targetProv.money, CAPITAL_REBUILD_COST);
+        targetProv.money -= rebuildCost;
         impactNote =
-          loss > 0
-            ? `${prefix}Столица: −${loss} зол.`
-            : `${prefix}Обстрел столицы!`;
+          rebuildCost > 0
+            ? `${prefix}Столица разрушена! Перенос (−${rebuildCost} з.)`
+            : `${prefix}Столица разрушена! Перенос!`;
+      } else {
+        impactNote = `${prefix}Столица разрушена!`;
       }
       break;
     }
@@ -799,19 +845,30 @@ export function executeCatapultFire(
   const prefix = boosted ? '+1! ' : '';
 
   province.money -= cost;
-  origin.unitMoved = true;
   state.stats.catapultShots++;
 
   const blastRadius = getCatapultAmmoBlastRadius(ammoType);
   const blastKeys = getHexKeysInRadius(state, targetKey, blastRadius);
+  // Snapshot eligibility before applying damage so simultaneous hits (e.g. a unit protecting a farm)
+  // are evaluated deterministically regardless of hex iteration order.
+  const eligibleKeys = blastKeys.filter((k) => {
+    if (k === fromKey) return false;
+    const cell = state.cells[k];
+    return Boolean(
+      cell && isSiegeDamageableCell(state, activeFaction, cell, ammoType),
+    );
+  });
+
   const affectedSet = new Set<HexKey>();
+  const destroyedTownKeys = new Set<HexKey>();
   let combatHitCount = 0;
   let treesCleared = 0;
   let singleNote = 'Пустой гекс';
 
-  for (const k of blastKeys) {
+  for (const k of eligibleKeys) {
     const cell = state.cells[k];
     if (!cell) continue;
+    const wasTown = cell.entity === EntityType.TOWN;
     const res = applySiegeDamageToCell(
       state,
       cell,
@@ -823,6 +880,9 @@ export function executeCatapultFire(
       prefix,
     );
     if (res.damaged) {
+      if (wasTown) {
+        destroyedTownKeys.add(k);
+      }
       if (res.isTreeCleared) {
         treesCleared++;
         if (combatHitCount === 0) singleNote = res.note;
@@ -878,6 +938,12 @@ export function executeCatapultFire(
     impactNote = 'Пустой гекс';
   }
 
+  reconcileProvinces(
+    state,
+    undefined,
+    destroyedTownKeys.size > 0 ? destroyedTownKeys : undefined,
+  );
+
   pushEvent(events, state, {
     type: GameEventType.CATAPULT_FIRED,
     faction: activeFaction,
@@ -890,7 +956,6 @@ export function executeCatapultFire(
     note: impactNote,
   });
 
-  reconcileProvinces(state);
   return events;
 }
 
@@ -1639,7 +1704,7 @@ export function advanceTurn(state: GameState): GameEvent[] {
   // Apply active diplomatic subsidies for the starting faction
   processTurnSubsidies(state, nextFaction);
 
-  // Process persistent Fire Zones owned by `nextFaction` (1 damage/turn across radius 3)
+  // Process persistent Fire Zones owned by `nextFaction` (1 damage/turn across radius 2)
   if (state.fireZones && state.fireZones.length > 0) {
     const survivingZones: NonNullable<GameState['fireZones']> = [];
     for (const zone of state.fireZones) {
@@ -1650,7 +1715,19 @@ export function advanceTurn(state: GameState): GameEvent[] {
       if (zone.turnsRemaining <= 0) continue;
 
       const burnKeys = getHexKeysInRadius(state, zone.centerKey, zone.radius);
-      for (const bk of burnKeys) {
+      const eligibleBurnKeys = burnKeys.filter((bk) => {
+        const cell = state.cells[bk];
+        return Boolean(
+          cell &&
+            isSiegeDamageableCell(
+              state,
+              nextFaction,
+              cell,
+              CatapultAmmoType.FIRE,
+            ),
+        );
+      });
+      for (const bk of eligibleBurnKeys) {
         const cell = state.cells[bk];
         if (!cell) continue;
         const res = applySiegeDamageToCell(

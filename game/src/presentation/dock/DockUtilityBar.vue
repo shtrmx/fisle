@@ -33,15 +33,15 @@ const store = useGameStore();
     class="pointer-events-none flex sm:hidden w-full items-end justify-between gap-1"
     :class="store.hudCollapsed ? 'mb-1' : 'mb-0'"
   >
-    <!-- Left Cluster: Flush Collapse Tab + Diplomacy / Bell / Chat Tight Against Card -->
+    <!-- Left Cluster: Flush Collapse Tab + Diplomacy / Bell / Chat Aligned on One Row -->
     <div class="flex items-end gap-1 min-w-0">
       <button
         type="button"
-        class="pointer-events-auto relative z-10 flex size-8 shrink-0 items-center justify-center border border-border/90 bg-card/92 text-muted-foreground active:text-foreground transition-colors cursor-pointer backdrop-blur-md"
+        class="pointer-events-auto relative z-10 flex w-9 shrink-0 items-center justify-center border border-border/90 bg-card/92 text-muted-foreground active:text-foreground transition-colors cursor-pointer backdrop-blur-md"
         :class="
           store.hudCollapsed
-            ? 'mb-1 rounded-lg shadow-lg'
-            : '-mb-px rounded-t-lg border-b-0'
+            ? 'h-10 mb-1 rounded-xl shadow-lg'
+            : 'h-[45px] -mb-px rounded-t-xl border-b-0'
         "
         :aria-label="store.hudCollapsed ? 'Показать панель' : 'Скрыть панель'"
         @click="store.hudCollapsed = !store.hudCollapsed"
@@ -54,7 +54,7 @@ const store = useGameStore();
         <button
           v-if="store.gameState.config.diplomacyEnabled"
           type="button"
-          class="relative flex size-8 items-center justify-center rounded-lg border border-border/90 bg-card/95 text-primary shadow-md active:scale-95 transition-transform cursor-pointer"
+          class="relative flex h-10 w-9 items-center justify-center rounded-xl border border-border/90 bg-card/95 text-primary shadow-md active:scale-95 transition-transform cursor-pointer"
           aria-label="Дипломатия"
           @click="store.showDiplomacyDialog = true"
         >
@@ -69,7 +69,7 @@ const store = useGameStore();
 
         <button
           type="button"
-          class="relative flex size-8 items-center justify-center rounded-lg border border-border/90 bg-card/95 shadow-md active:scale-95 transition-transform cursor-pointer"
+          class="relative flex h-10 w-9 items-center justify-center rounded-xl border border-border/90 bg-card/95 shadow-md active:scale-95 transition-transform cursor-pointer"
           aria-label="Уведомления"
           @click="store.showNotificationsDialog = true"
         >
@@ -96,7 +96,7 @@ const store = useGameStore();
         <button
           v-if="store.isOnlineMode"
           type="button"
-          class="relative flex size-8 items-center justify-center rounded-lg border border-border/90 bg-card/95 text-sky-400 shadow-md active:scale-95 transition-transform cursor-pointer"
+          class="relative flex h-10 w-9 items-center justify-center rounded-xl border border-border/90 bg-card/95 text-sky-400 shadow-md active:scale-95 transition-transform cursor-pointer"
           aria-label="Чат комнаты"
           @click="store.showChatDialog = true"
         >
@@ -135,12 +135,12 @@ const store = useGameStore();
 
       <div
         v-if="showTurnActionControls"
-        class="flex items-center gap-1 rounded-xl border border-border/90 bg-card/95 p-0.5 shadow-xl"
+        class="flex h-10 items-center gap-1 rounded-xl border border-border/90 bg-card/95 p-0.5 shadow-xl"
       >
         <button
           v-if="store.readyUnitsCount > 0"
           type="button"
-          class="flex h-9 min-w-[36px] items-center justify-center gap-0.5 rounded-lg bg-secondary/70 px-1.5 text-foreground active:scale-95 transition-transform cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+          class="flex h-[34px] min-w-[34px] items-center justify-center gap-0.5 rounded-lg bg-secondary/70 px-1.5 text-foreground active:scale-95 transition-transform cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
           :disabled="!store.isHumanTurn"
           aria-label="Выбрать свободного воина"
           @click="emit('focusNextUnit')"
@@ -153,7 +153,7 @@ const store = useGameStore();
 
         <button
           type="button"
-          class="flex size-9 items-center justify-center rounded-lg bg-secondary/60 text-foreground active:scale-95 transition-transform cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+          class="flex size-[34px] items-center justify-center rounded-lg bg-secondary/60 text-foreground active:scale-95 transition-transform cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           :disabled="!store.canUndo"
           aria-label="Отменить действие"
           @click="store.undoLastAction()"
@@ -163,7 +163,7 @@ const store = useGameStore();
 
         <button
           type="button"
-          class="flex h-9 min-w-[66px] items-center justify-center gap-1 rounded-lg bg-primary px-2.5 text-xs font-bold text-primary-foreground shadow-md active:scale-95 transition-transform cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+          class="flex h-[34px] min-w-[66px] items-center justify-center gap-1 rounded-lg bg-primary px-2.5 text-xs font-bold text-primary-foreground shadow-md active:scale-95 transition-transform cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
           :disabled="!store.isHumanTurn"
           aria-label="Конец хода"
           @click="store.endTurn()"
@@ -175,9 +175,9 @@ const store = useGameStore();
     </div>
   </div>
 
-  <!-- Tablet & Desktop Floating Row (sm+): Flush Collapse Tab (Center) + Turn Actions & Camera Controls (Right) -->
+  <!-- Tablet & Desktop Floating Row (sm+): Flush Collapse Tab (Center) + Camera Controls (and Turn Actions on <lg or when collapsed) -->
   <div
-    class="pointer-events-none relative hidden sm:flex min-h-10 w-full max-w-[1060px] items-end justify-center"
+    class="pointer-events-none relative hidden sm:flex min-h-10 w-full max-w-[1060px] lg:max-w-[1340px] items-end justify-center"
     :class="store.hudCollapsed ? 'mb-1' : 'mb-0'"
   >
     <!-- Flush Collapse / Expand Dock Handle -->
@@ -196,14 +196,15 @@ const store = useGameStore();
       <span>{{ store.hudCollapsed ? 'Показать' : 'Скрыть' }}</span>
     </button>
 
-    <!-- Right Floating Cluster: Turn Action Controls + Camera Mode Switcher -->
+    <!-- Right Floating Cluster: Turn Action Controls (sm..lg or collapsed) + Camera Mode Switcher -->
     <div
       class="pointer-events-auto absolute right-0 bottom-1.5 flex items-center gap-2"
     >
-      <!-- Turn Action Controls (Free Unit, Undo, End Turn with Clear Desktop Label) -->
+      <!-- Turn Action Controls: visible on sm..lg, or on lg+ when dock is collapsed -->
       <div
         v-if="showTurnActionControls"
-        class="flex items-center gap-1 rounded-xl border border-border/90 bg-card/95 p-1 shadow-lg backdrop-blur-md"
+        class="items-center gap-1 rounded-xl border border-border/90 bg-card/95 p-1 shadow-lg backdrop-blur-md"
+        :class="store.hudCollapsed ? 'flex' : 'flex lg:hidden'"
       >
         <Tooltip v-if="store.readyUnitsCount > 0">
           <template #trigger>
@@ -220,7 +221,7 @@ const store = useGameStore();
               </span>
             </button>
           </template>
-          <span>Выбрать свободного воина</span>
+          <span>Выбрать свободного воина (Tab)</span>
         </Tooltip>
 
         <Tooltip>

@@ -215,11 +215,28 @@ async function startServer(): Promise<void> {
   });
 
   const server = http.createServer(app);
+  const hmrDisabled = process.env.DISABLE_HMR === 'true';
 
-  // Authoritative WebSocket endpoint for online multiplayer rooms
+  // Authoritative WebSocket endpoint for online multiplayer rooms.
+  // Use noServer so non-/ws upgrades (e.g. Vite HMR in dev) are not aborted by ws.
   const wss = new WebSocketServer({
-    server,
-    path: '/ws',
+    noServer: true,
+  });
+
+  server.on('upgrade', (req, socket, head) => {
+    let pathname = '';
+    try {
+      pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
+    } catch {
+      pathname = '';
+    }
+    if (pathname === '/ws') {
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wss.emit('connection', ws, req);
+      });
+    } else if (!IS_DEV || hmrDisabled) {
+      socket.destroy();
+    }
   });
 
   wss.on('connection', (ws, req) => {
@@ -246,7 +263,10 @@ async function startServer(): Promise<void> {
   if (IS_DEV) {
     const {createServer: createViteServer} = await import('vite');
     const vite = await createViteServer({
-      server: {middlewareMode: true},
+      server: {
+        middlewareMode: true,
+        hmr: hmrDisabled ? false : {server},
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
